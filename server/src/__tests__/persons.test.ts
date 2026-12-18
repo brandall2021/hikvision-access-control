@@ -179,6 +179,36 @@ describe("persons and cards", () => {
     await app.close();
   });
 
+  it("retains configured rules but reports no effective access after deactivation", async () => {
+    const { app, headers } = await setup();
+    const created = await app.inject({ method: "POST", url: "/api/persons", headers, payload: { firstName: "A", lastName: "B" } });
+    const person = store.persons[0];
+    const deviceId = uuid();
+    const ruleId = uuid();
+    person.accessRules = [{
+      id: ruleId, personId: person.id, deviceId, scheduleId: uuid(), enabled: true,
+      device: { id: deviceId, name: "Entrance", location: null },
+      schedule: { id: uuid(), name: "Daily", description: null, windows: [] },
+    }];
+    const url = `/api/persons/${created.json().person.id}`;
+    const before = await app.inject({ method: "GET", url, headers });
+    expect(before.statusCode).toBe(200);
+    expect(before.json().person.accessSummary).toHaveLength(1);
+    const deleted = await app.inject({ method: "DELETE", url, headers });
+    expect(deleted.statusCode).toBe(200);
+    const detail = await app.inject({ method: "GET", url, headers });
+    expect(detail.statusCode).toBe(200);
+    expect(detail.json().person).toMatchObject({
+      active: false,
+      accessRules: [{ id: ruleId, enabled: true }],
+      accessSummary: [],
+    });
+    const list = await app.inject({ method: "GET", url: "/api/persons", headers });
+    expect(list.statusCode).toBe(200);
+    expect(list.json().persons[0].accessSummary).toEqual([]);
+    await app.close();
+  });
+
   it("does not disclose internal database errors", async () => {
     const { app, headers } = await setup();
     listFailure = new Error("sensitive database details");

@@ -19,7 +19,7 @@ type PersonInput = Pick<Prisma.PersonCreateInput, "firstName" | "lastName" | "do
 function present(person: PersonWithRelations) {
   return {
     ...person,
-    accessSummary: person.accessRules.filter((rule) => rule.enabled).map((rule) => ({
+    accessSummary: person.accessRules.filter((rule) => person.active && rule.enabled).map((rule) => ({
       device: rule.device,
       schedule: rule.schedule,
     })),
