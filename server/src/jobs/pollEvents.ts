@@ -11,35 +11,52 @@ function safeError(error: unknown) {
   return "Event polling failed";
 }
 
-export async function pollEventsOnce() {
-  const devices = await prisma.device.findMany({ where: { enabled: true }, select: { id: true } });
-  await Promise.all(devices.map(async (device) => {
+async function pollSafely(deviceId: string) {
+  try {
+    await pollDeviceEvents(deviceId);
+  } catch (error) {
     try {
-      await pollDeviceEvents(device.id);
-    } catch (error) {
-      try {
-        await prisma.device.update({ where: { id: device.id }, data: { lastError: safeError(error) } });
-      } catch {
-        // A deleted device or database error must not prevent other devices.
-      }
+      await prisma.device.update({ where: { id: deviceId }, data: { lastError: safeError(error) } });
+    } catch {
+      // A deleted device or database error must not prevent other devices.
     }
-  }));
+  }
+}
+
+async function scheduleDevices(active: Map<string, Promise<void>>, canStart: () => boolean) {
+  const devices = await prisma.device.findMany({ where: { enabled: true }, select: { id: true } });
+  if (!canStart()) return;
+  for (const device of devices) {
+    if (active.has(device.id)) continue;
+    const job = Promise.resolve().then(() => pollSafely(device.id)).finally(() => { active.delete(device.id); });
+    active.set(device.id, job);
+  }
+}
+
+export async function pollEventsOnce() {
+  const active = new Map<string, Promise<void>>();
+  await scheduleDevices(active, () => true);
+  await Promise.all(active.values());
 }
 
 export function startEventPolling() {
-  let running: Promise<void> | undefined;
+  const active = new Map<string, Promise<void>>();
+  let scanning: Promise<void> | undefined;
+  let stopped = false;
   const run = () => {
-    if (!running) {
-      running = pollEventsOnce().catch(() => {
+    if (!stopped && !scanning) {
+      scanning = scheduleDevices(active, () => !stopped).catch(() => {
         // Avoid logging database or transport errors which may contain secrets.
         console.error("Event polling failed");
-      }).finally(() => { running = undefined; });
+      }).finally(() => { scanning = undefined; });
     }
   };
   const timer = setInterval(run, env.POLL_INTERVAL_MS);
   run();
   return async () => {
+    stopped = true;
     clearInterval(timer);
-    await running;
+    await scanning;
+    await Promise.all(active.values());
   };
 }

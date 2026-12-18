@@ -10,13 +10,20 @@ No notifications are sent and no access-control settings are changed.
 Polling starts at the current time for each new device. Before the first fetch,
 the initial anchor, fixed end time, search ID and offset are stored in PostgreSQL
 for retry after failure or restart. Each cycle fetches at most two pages of 100
-records per enabled device concurrently. Successful batches are ingested before
-their offset is checkpointed. The cursor advances to the fixed end only after
+records per enabled device concurrently. Scheduler scans do not overlap; each
+device has its own in-flight lock, so a slow device is skipped on later ticks
+without blocking other devices. Shutdown stops scans and waits for active jobs.
+Successful batches are ingested before their offset is checkpointed. The cursor advances to the fixed end only after
 the complete search; later searches re-read one second and deduplicate.
 Invalid timestamps and non-object records are stored in `EventQuarantine` with
 their original JSON, a sanitized reason and a deduplication key. Invalid cards
 remain in the event's raw payload without a card or person match. A database
 failure while storing either events or quarantine leaves the checkpoint unchanged.
+Records at 100 or more nested containers, or containing strings incompatible
+with PostgreSQL JSONB, are quarantined with `rawPayload.encoding` set to
+`canonical-json-text` and their complete canonical JSON in `rawPayload.json`.
+Parse that string as JSON to recover the record; raw payloads for other
+quarantined records retain their original JSON structure.
 
 Continuation assumes the terminal provides stable pagination for a fixed search
 ID and time window; that behavior is unverified. Records inserted, removed or

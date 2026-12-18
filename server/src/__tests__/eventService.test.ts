@@ -74,6 +74,58 @@ describe("event ingestion", () => {
     const [first, second] = db.accessEvent.upsert.mock.calls.map(([args]) => args);
     expect(first.where.dedupeKey).not.toBe(second.where.dedupeKey);
   });
+
+  it("durably quarantines very deep JSON as serializable text and deduplicates it", async () => {
+    let nested: unknown = "bottom";
+    for (let i = 0; i < 20000; i++) nested = { child: nested };
+    const raw = { time: "bad", payload: nested };
+    db.eventQuarantine.upsert.mockImplementation(async (args) => {
+      // Prisma serializes query arguments; a mock must not hide stack overflow.
+      JSON.stringify(args);
+      return {};
+    });
+    db.device.findUnique.mockResolvedValue({ id: "deep", enabled: true, lastEventAt: new Date(time) });
+    db.device.update.mockResolvedValue({});
+    fetchEvents.mockResolvedValue({ events: [raw, raw], nextPosition: null });
+    await pollDeviceEvents("deep", new Date("2026-12-18T10:01:00Z"));
+    const [first, second] = db.eventQuarantine.upsert.mock.calls.map(([args]) => args);
+    expect(first.where.dedupeKey).toBe(second.where.dedupeKey);
+    expect(first.create.rawPayload).toMatchObject({ encoding: "canonical-json-text" });
+    let decoded: any = JSON.parse(first.create.rawPayload.json);
+    expect(decoded.time).toBe("bad");
+    decoded = decoded.payload;
+    for (let i = 0; i < 20000; i++) decoded = decoded.child;
+    expect(decoded).toBe("bottom");
+    expect(db.device.update.mock.calls.at(-1)?.[0].data.lastEventAt).toEqual(new Date("2026-12-18T10:01:00Z"));
+  });
+
+  it("quarantines deep valid-looking events before Prisma sees their nested payload", async () => {
+    let nested: unknown = ["bottom"];
+    for (let i = 0; i < 20000; i++) nested = [nested];
+    db.eventQuarantine.upsert.mockImplementation(async (args) => { JSON.stringify(args); return {}; });
+    await ingestEvents("device-1", [{ ...event, extra: nested }]);
+    expect(db.accessEvent.upsert).not.toHaveBeenCalled();
+    const data = db.eventQuarantine.upsert.mock.calls[0][0].create;
+    expect(data.error).toBe("Event nesting exceeds safe limit");
+    let value: any = JSON.parse(data.rawPayload.json).extra;
+    for (let i = 0; i < 20000; i++) value = value[0];
+    expect(value[0]).toBe("bottom");
+  });
+
+  it("deduplicates malformed objects irrespective of JSON object key order", async () => {
+    await ingestEvents("device-1", [{ time: "bad", data: { b: 2, a: [1, 2] } }, { data: { a: [1, 2], b: 2 }, time: "bad" }]);
+    const [first, second] = db.eventQuarantine.upsert.mock.calls.map(([args]) => args);
+    expect(first.where.dedupeKey).toBe(second.where.dedupeKey);
+  });
+
+  it("preserves JSON strings PostgreSQL jsonb cannot represent in an encoded quarantine record", async () => {
+    const raw = { time: "bad", data: "before\u0000after" };
+    await ingestEvents("device-1", [raw]);
+    const data = db.eventQuarantine.upsert.mock.calls[0][0].create;
+    expect(data.rawPayload.encoding).toBe("canonical-json-text");
+    expect(data.rawPayload.json).not.toContain("\u0000");
+    expect(JSON.parse(data.rawPayload.json)).toEqual(raw);
+  });
 });
 
 describe("event queries", () => {
@@ -219,6 +271,32 @@ describe("polling", () => {
     await run;
   });
 
+  it("continues scheduling idle devices while a different device remains in flight", async () => {
+    vi.useFakeTimers();
+    db.device.findMany.mockResolvedValue([{ id: "slow" }, { id: "fast" }]);
+    db.device.findUnique.mockImplementation(async ({ where }) => ({ id: where.id, enabled: true, lastEventAt: new Date(time) }));
+    clientForDevice.mockImplementation((device) => device.id);
+    db.device.update.mockResolvedValue({});
+    let release!: (value: unknown) => void;
+    fetchEvents.mockImplementation((client) => client === "slow"
+      ? new Promise((resolve) => { release = resolve; })
+      : Promise.resolve({ events: [], nextPosition: null }));
+    const stop = startEventPolling();
+    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(60000);
+    expect(fetchEvents.mock.calls.filter(([client]) => client === "slow")).toHaveLength(1);
+    expect(fetchEvents.mock.calls.filter(([client]) => client === "fast")).toHaveLength(2);
+    let stopped = false;
+    const closing = stop().then(() => { stopped = true; });
+    await vi.advanceTimersByTimeAsync(120000);
+    expect(stopped).toBe(false);
+    expect(fetchEvents.mock.calls.filter(([client]) => client === "fast")).toHaveLength(2);
+    release({ events: [], nextPosition: null });
+    await closing;
+    expect(stopped).toBe(true);
+    vi.useRealTimers();
+  });
+
   it("does not overlap interval runs and stops future polls on shutdown", async () => {
     vi.useFakeTimers();
     let finish!: (value: never[]) => void;
@@ -250,6 +328,20 @@ describe("polling", () => {
     finish({ events: [], nextPosition: null });
     await closing;
     expect(stopped).toBe(true);
+    vi.useRealTimers();
+  });
+
+  it("does not start jobs from a device scan that finishes after shutdown", async () => {
+    vi.useFakeTimers();
+    let finish!: (value: { id: string }[]) => void;
+    db.device.findMany.mockReturnValue(new Promise((resolve) => { finish = resolve; }));
+    const stop = startEventPolling();
+    const closing = stop();
+    finish([{ id: "late" }]);
+    await closing;
+    expect(db.device.findUnique).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(120000);
+    expect(db.device.findMany).toHaveBeenCalledOnce();
     vi.useRealTimers();
   });
 });
