@@ -8,6 +8,9 @@ import { AuthProvider, useAuth } from "./auth";
 import { App } from "./App";
 
 const marker = "hikvision.logout-unconfirmed";
+const intent = "hikvision.logout-attempt";
+const outcome = "hikvision.logout-outcome";
+const localEvent = "hikvision:logout-state";
 const oldUser = { id: "old", name: "Anterior", username: "old", role: "ADMIN", active: true };
 const newUser = { id: "new", name: "Nueva", username: "new", role: "ADMIN", active: true };
 const response = (data: unknown, status = 200) => ({ ok: status < 400, status, json: async () => data } as Response);
@@ -48,7 +51,83 @@ function application(queryClient = client()) {
   return { ...view, queryClient };
 }
 
+async function sharedTabs() {
+  let cookie: typeof oldUser | null = oldUser;
+  vi.stubGlobal("fetch", async (url: string) => {
+    if (url === "/api/auth/me") return cookie ? response({ user: cookie }) : response({ error: "Unauthorized" }, 401);
+    if (url === "/api/auth/login") { cookie = newUser; return response({ user: cookie }); }
+    if (url === "/api/auth/logout") { cookie = null; return response({ ok: true }); }
+    throw new Error(`Unexpected ${url}`);
+  });
+  const a = tab(); const b = tab();
+  await a.ui.findByText("Anterior"); await b.ui.findByText("Anterior");
+  return { a, b };
+}
+
+async function delayLogoutEvents(b: ReturnType<typeof tab>, afterConfirmationIn?: ReturnType<typeof tab>) {
+  let attempt: string | null = null;
+  // The providers share a jsdom window. B's document-local notifications must
+  // never reach the other tabs ahead of their queued storage events.
+  const localOnly = (event: Event) => event.stopImmediatePropagation();
+  function startLogout() {
+    window.addEventListener(localEvent, localOnly, true);
+    b.ui.getByText("Salir").click();
+    attempt = window.localStorage.getItem(marker);
+  }
+  try {
+    // Keep both clicks in one act; a nested flush can trigger a /me refetch
+    // whose 401 signs everyone out independently of the storage events.
+    await act(async () => {
+      if (!afterConfirmationIn) return startLogout();
+      // The last step of confirm() publishes its decision synchronously. Pause
+      // A here, after its listeners ran but before login records the ID. B can
+      // write its intent now; its HTTP request must wait for A's lock.
+      window.addEventListener(localEvent, startLogout, { once: true });
+      afterConfirmationIn.ui.getByText("Ingresar").click();
+    });
+  } finally {
+    window.removeEventListener(localEvent, startLogout);
+    window.removeEventListener(localEvent, localOnly, true);
+  }
+  expect(attempt).toBeTruthy();
+  expect(window.localStorage.getItem(intent)).toBe(attempt);
+  expect(window.localStorage.getItem(outcome)).toBe(`ok:${attempt}`);
+  expect(window.localStorage.getItem(marker)).toBeNull();
+  return () => act(async () => {
+    window.dispatchEvent(new StorageEvent("storage", { key: marker, oldValue: attempt }));
+    window.dispatchEvent(new StorageEvent("storage", { key: outcome, newValue: `ok:${attempt}` }));
+    window.dispatchEvent(new StorageEvent("storage", { key: marker, newValue: attempt }));
+    window.dispatchEvent(new StorageEvent("storage", { key: intent, newValue: attempt }));
+  });
+}
+
 describe("autenticación compartida entre pestañas", () => {
+  it("borra la sesión y los datos si otra pestaña sale justo después de confirmar el login", async () => {
+    const { a, b } = await sharedTabs();
+    const c = tab();
+    await c.ui.findByText("Anterior");
+    for (const view of [a, b, c]) view.queryClient.setQueryData(["persons"], ["privado"]);
+    const deliverInReverse = await delayLogoutEvents(b, a);
+    await deliverInReverse();
+    for (const view of [a, b, c]) {
+      expect.soft(view.queryClient.getQueryData(["persons"])).toBeUndefined();
+      expect.soft(view.queryClient.getQueryData(["me"])).toEqual({ user: null });
+      expect.soft(view.ui.queryByText("Sin sesión")).toBeInTheDocument();
+    }
+  });
+  it("conserva la sesión y los datos si los eventos de un logout ya completado llegan tras el nuevo login", async () => {
+    const { a, b } = await sharedTabs();
+    a.queryClient.setQueryData(["persons"], ["anterior"]);
+    const deliverInReverse = await delayLogoutEvents(b);
+    fireEvent.click(a.ui.getByText("Ingresar"));
+    await a.ui.findByText("Nueva");
+    expect(a.queryClient.getQueryData(["persons"])).toBeUndefined();
+    a.queryClient.setQueryData(["persons"], ["privado"]);
+    await deliverInReverse();
+    expect(a.queryClient.getQueryData(["persons"])).toEqual(["privado"]);
+    expect(a.queryClient.getQueryData(["me"])).toEqual({ user: newUser });
+    expect(a.ui.getByText("Nueva")).toBeInTheDocument();
+  });
   it("bloquea /me al recargar con un logout aún en cola", async () => {
     let release!: () => void;
     const held = new Promise<void>(resolve => { release = resolve; });

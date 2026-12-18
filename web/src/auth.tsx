@@ -45,15 +45,18 @@ function startLogout(id: string) {
   publish();
 }
 function confirm(attempt: string | null) {
-  if (logoutState().pending !== attempt) return false;
+  if (logoutState().pending !== attempt) return null;
   if (attempt) window.localStorage.setItem(outcomeKey, `ok:${attempt}`);
   if (window.localStorage.getItem(markerKey) === attempt) window.localStorage.removeItem(markerKey);
   const current = logoutState();
   if (current.pending && !window.localStorage.getItem(markerKey)) {
     window.localStorage.setItem(markerKey, current.pending);
   }
+  // Return the snapshot we checked. Even while we hold the lock, another
+  // tab can write a new logout intent before login records the confirmed ID.
+  const confirmed = current.pending ? null : current;
   publish();
-  return !current.pending;
+  return confirmed;
 }
 async function locked<T>(operation: () => Promise<T>): Promise<T> {
   if (!navigator.locks?.request) throw new AuthUnavailableError(locksMessage);
@@ -161,11 +164,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       const result = await api.login(username, password);
       try {
         // A newer logout can start while this request holds the lock.
-        if (!confirm(markerBefore)) {
+        const confirmed = confirm(markerBefore);
+        if (!confirmed) {
           clearSession();
           throw new LogoutNotConfirmedError();
         }
-        seen.current = logoutState().id;
+        seen.current = confirmed.id;
         loggedIn.current = true;
       }
       catch (error) {
@@ -198,7 +202,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           }
           return false;
         }
-        return confirm(logoutMarker);
+        return confirm(logoutMarker) !== null;
       } catch { setStorageError(true); return false; }
     }).catch((error) => {
       if (error instanceof AuthUnavailableError) setLockError(true);
