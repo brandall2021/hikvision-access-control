@@ -1,0 +1,1 @@
+ALTER TABLE "Device" ADD COLUMN "lastEventAt" TIMESTAMP(3);

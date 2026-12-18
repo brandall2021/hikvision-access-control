@@ -7,6 +7,7 @@ import { personRoutes } from "./routes/persons.js";
 import { scheduleRoutes } from "./routes/schedules.js";
 import { accessRoutes } from "./routes/access.js";
 import { syncRoutes } from "./routes/sync.js";
+import { eventRoutes } from "./routes/events.js";
 
 export async function buildApp() {
   const app = Fastify({ logger: false });
@@ -24,6 +25,7 @@ export async function buildApp() {
   await app.register(scheduleRoutes);
   await app.register(accessRoutes);
   await app.register(syncRoutes);
+  await app.register(eventRoutes);
 
   return app;
 }

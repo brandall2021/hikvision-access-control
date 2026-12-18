@@ -1,6 +1,7 @@
 import { HikvisionError, type HikvisionClient } from "./client.js";
 import type { DeviceInfo } from "./types.js";
 import type { AccessIntent, CardIntent, UserIntent } from "./mapper.js";
+import { randomUUID } from "node:crypto";
 
 // Fail closed: neither safe ownership checks nor user/card/schedule operations
 // are verified for DS-K1T321MFWX. Never guess write semantics on a live terminal.
@@ -12,6 +13,39 @@ export async function upsertCard(_client: HikvisionClient, _card: CardIntent): P
 export async function revokeCard(_client: HikvisionClient, _employeeNo: string, _cardNo: string): Promise<void> { unverified(); }
 export async function applyAccess(_client: HikvisionClient, _access: AccessIntent): Promise<void> { unverified(); }
 export async function unlinkAccess(_client: HikvisionClient, _employeeNo: string): Promise<void> { unverified(); }
+
+// Provisional read-only search: endpoint, status semantics, timezone and event
+// codes must be verified against the target terminal and its firmware.
+export async function fetchAcsEvents(client: HikvisionClient, options: { startTime: Date; endTime: Date; maxResults: number }): Promise<Record<string, unknown>[]> {
+  const { startTime, endTime, maxResults } = options;
+  if (!Number.isInteger(maxResults) || maxResults < 1 || maxResults > 1000 || !Number.isFinite(startTime.getTime()) || !Number.isFinite(endTime.getTime()) || startTime > endTime) {
+    throw new HikvisionError("RESPONSE", "Invalid event search");
+  }
+  const searchID = randomUUID();
+  const events: Record<string, unknown>[] = [];
+  let position = 0;
+  for (let page = 0; page < 10000; page++) {
+    const response = await client.post("/ISAPI/AccessControl/AcsEvent?format=json", {
+      AcsEventCond: { searchID, searchResultPosition: position, maxResults, major: 0, minor: 0, startTime: startTime.toISOString(), endTime: endTime.toISOString() },
+    });
+    const root = response && typeof response === "object" ? response as Record<string, unknown> : {};
+    const body = root.AcsEvent && typeof root.AcsEvent === "object" ? root.AcsEvent as Record<string, unknown> : {};
+    const status = body.responseStatusStrg;
+    const list = body.InfoList ?? (status === "NO MATCH" ? [] : undefined);
+    if (!["OK", "MORE", "NO MATCH"].includes(String(status)) || !Array.isArray(list) ||
+        !Number.isInteger(body.numOfMatches) || body.numOfMatches !== list.length || list.length > maxResults ||
+        list.some((item) => !item || typeof item !== "object" || Array.isArray(item)) ||
+        (body.totalMatches !== undefined && (!Number.isInteger(body.totalMatches) || (body.totalMatches as number) < position + list.length ||
+          (status !== "MORE" && body.totalMatches !== position + list.length))) ||
+        (status === "MORE" && list.length === 0) || (status === "NO MATCH" && list.length !== 0)) {
+      throw new HikvisionError("RESPONSE", "Invalid event search response");
+    }
+    events.push(...list as Record<string, unknown>[]);
+    position += list.length;
+    if (status !== "MORE") return events;
+  }
+  throw new HikvisionError("RESPONSE", "Event search exceeded page limit");
+}
 
 // Endpoint and response shapes require verification against the target firmware.
 export async function getDeviceInfo(client: HikvisionClient): Promise<DeviceInfo> {
