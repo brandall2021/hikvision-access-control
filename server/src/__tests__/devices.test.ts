@@ -3,8 +3,9 @@ import { decryptSecret } from "../lib/crypto.js";
 import { env } from "../env.js";
 
 const id = "00000000-0000-4000-8000-000000000001";
-const state = vi.hoisted(() => ({ rows: [] as any[], role: "ADMIN", failure: false, dbFailure: false }));
-vi.mock("../db.js", () => ({ prisma: {
+const state = vi.hoisted(() => ({ rows: [] as any[], syncs: [] as any[], role: "ADMIN", failure: false, dbFailure: false }));
+vi.mock("../db.js", () => {
+ const prisma: any = {
   user: { findUnique: async () => ({ id, name: "User", username: "user", role: state.role, active: true, createdAt: new Date(), updatedAt: new Date() }) },
   device: {
     findMany: async () => state.rows,
@@ -25,12 +26,20 @@ vi.mock("../db.js", () => ({ prisma: {
       return state.rows.splice(index, 1)[0];
     },
   },
-} }));
+  personDeviceSync: {
+    updateMany: async ({ where, data }: any) => {
+      for (const sync of state.syncs.filter((item) => item.deviceId === where.deviceId)) Object.assign(sync, data);
+    },
+  },
+  $transaction: async (fn: any) => fn(prisma),
+ };
+ return { prisma };
+});
 import { buildApp } from "../app.js";
 
 const payload = { name: "Door", ip: "192.0.2.10", username: "admin", password: "terminal-secret" };
 beforeEach(() => {
-  state.rows = []; state.role = "ADMIN"; state.failure = false; state.dbFailure = false;
+  state.rows = []; state.syncs = []; state.role = "ADMIN"; state.failure = false; state.dbFailure = false;
   vi.stubGlobal("fetch", vi.fn(async (_url: string, options: RequestInit) => {
     if (state.failure) throw new Error("terminal-secret");
     if (!(options.headers as Record<string, string>).Authorization) {
@@ -163,6 +172,15 @@ describe("devices", () => {
     expect(created.json().device.protocol).toBe("HTTP");
     const updated = await app.inject({ method: "PATCH", url: `/api/devices/${id}`, headers, payload: { name: "New" } });
     expect(updated.json().device.protocol).toBe("HTTP");
+    await app.close();
+  });
+
+  it("marks historical syncs pending when a device connection target changes", async () => {
+    const { app, headers } = await setup();
+    await app.inject({ method: "POST", url: "/api/devices", headers, payload });
+    state.syncs = [{ deviceId: id, status: "SYNCED" }, { deviceId: "other", status: "SYNCED" }];
+    expect((await app.inject({ method: "PATCH", url: `/api/devices/${id}`, headers, payload: { ip: "192.0.2.11" } })).statusCode).toBe(200);
+    expect(state.syncs).toEqual([{ deviceId: id, status: "PENDING" }, { deviceId: "other", status: "SYNCED" }]);
     await app.close();
   });
 });

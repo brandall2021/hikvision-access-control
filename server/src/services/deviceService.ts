@@ -7,6 +7,13 @@ import { getDeviceInfo } from "../integrations/hikvision/hikvisionApi.js";
 
 type DeviceInput = { name: string; location?: string | null; ip: string; port?: number; protocol?: "HTTP" | "HTTPS"; username: string; password: string; enabled?: boolean };
 
+export function clientForDevice(device: Device) {
+  return new HikvisionClient({
+    host: device.ip, port: device.port, protocol: device.protocol === "HTTPS" ? "https" : "http",
+    username: device.username, password: decryptSecret(device.passwordEncrypted, env.APP_SECRET),
+  });
+}
+
 function toDeviceDto(device: Device) {
   return {
     id: device.id, name: device.name, location: device.location, ip: device.ip, port: device.port,
@@ -31,8 +38,15 @@ export async function createDevice(input: DeviceInput) {
 
 export async function updateDevice(id: string, input: Partial<DeviceInput>) {
   const { password, ...data } = input;
-  return toDeviceDto(await prisma.device.update({
-    where: { id }, data: { ...data, ...(password !== undefined ? { passwordEncrypted: encryptSecret(password, env.APP_SECRET) } : {}) },
+  return toDeviceDto(await prisma.$transaction(async (tx) => {
+    const device = await tx.device.update({
+      where: { id }, data: { ...data, ...(password !== undefined ? { passwordEncrypted: encryptSecret(password, env.APP_SECRET) } : {}) },
+    });
+    if (input.ip !== undefined || input.port !== undefined || input.protocol !== undefined ||
+        input.username !== undefined || input.password !== undefined || input.enabled !== undefined) {
+      await tx.personDeviceSync.updateMany({ where: { deviceId: id }, data: { status: "PENDING" } });
+    }
+    return device;
   }));
 }
 
@@ -45,10 +59,7 @@ export async function testConnection(id: string) {
   if (!device) return null;
   let result: { ok: true; model?: string; deviceName?: string } | { ok: false; error: string };
   try {
-    const client = new HikvisionClient({
-      host: device.ip, port: device.port, protocol: device.protocol === "HTTPS" ? "https" : "http", username: device.username,
-      password: decryptSecret(device.passwordEncrypted, env.APP_SECRET),
-    });
+    const client = clientForDevice(device);
     result = { ok: true, ...await getDeviceInfo(client) };
   } catch (error) {
     const messages = {
