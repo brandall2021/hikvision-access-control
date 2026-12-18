@@ -25,6 +25,19 @@ with PostgreSQL JSONB, are quarantined with `rawPayload.encoding` set to
 Parse that string as JSON to recover the record; raw payloads for other
 quarantined records retain their original JSON structure.
 
+Events containing JSON numbers that overflow JavaScript's finite range are
+quarantined with `rawPayload.encoding: "tagged-json-v1"`. The `json` string
+contains a typed tree: objects are `["object", [[key, value], ...]]`, arrays
+are `["array", [value, ...]]`, null is `["null"]`, and ordinary scalars are
+`["string"|"number"|"boolean", value]`. Overflowing numeric literals are
+`["nonfinite-json-number", originalLiteral]`, preserving e.g. `1e400` versus
+`2e400` and distinguishing both from null. All object keys are sorted for
+deduplication; a retry preserves the same numeric token and key. If a
+non-finite number is introduced internally without a source literal, it uses
+`["nonfinite", "positive-infinity"|"negative-infinity"|"nan"]` instead.
+If duplicate JSON keys hide an overflowing literal, the search response is
+rejected without advancing the cursor; it cannot be safely reconstructed.
+
 Continuation assumes the terminal provides stable pagination for a fixed search
 ID and time window; that behavior is unverified. Records inserted, removed or
 reordered ahead of an offset can cause misses or duplicates. Late-arriving events

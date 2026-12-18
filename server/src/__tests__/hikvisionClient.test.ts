@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { createHash } from "node:crypto";
 import { HikvisionClient, HikvisionError } from "../integrations/hikvision/client.js";
 import { getDeviceInfo } from "../integrations/hikvision/hikvisionApi.js";
+import { OverflowJsonNumber } from "../integrations/hikvision/jsonNumbers.js";
 
 const config = { host: "192.0.2.10", port: 8080, username: "admin", password: "local-secret", protocol: "http" as const };
 const md5 = (value: string) => createHash("md5").update(value).digest("hex");
@@ -9,6 +10,17 @@ const md5 = (value: string) => createHash("md5").update(value).digest("hex");
 afterEach(() => vi.unstubAllGlobals());
 
 describe("Hikvision client", () => {
+  it("preserves overflow number tokens without changing numeric-looking strings", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => new Response('{"text":"quote \\"1e400\\" and slash \\\\","values":[1e400,-2E+400,1e3],"source":"1e400"}')));
+    const result = await new HikvisionClient(config).get("/ISAPI/x") as any;
+    expect(result.text).toBe('quote "1e400" and slash \\');
+    expect(result.source).toBe("1e400");
+    expect(result.values[0]).toBeInstanceOf(OverflowJsonNumber);
+    expect(result.values[0].source).toBe("1e400");
+    expect(result.values[1].source).toBe("-2E+400");
+    expect(result.values[2]).toBe(1000);
+  });
+
   it("performs a valid Digest handshake for the requested URI without sending a password", async () => {
     const fetchMock = vi.fn()
       .mockResolvedValueOnce(new Response("", { status: 401, headers: { "www-authenticate": 'Digest realm="local", nonce="abc", qop="auth", algorithm=MD5' } }))

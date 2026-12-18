@@ -1,6 +1,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import { isIP } from "node:net";
 import type { HikvisionClientOptions } from "./types.js";
+import { parseDeviceJson } from "./jsonNumbers.js";
 
 export type HikvisionErrorCode = "TIMEOUT" | "NETWORK" | "HTTP" | "AUTH" | "RESPONSE";
 
@@ -125,7 +126,7 @@ export class HikvisionClient {
         throw new HikvisionError(response.status === 401 ? "AUTH" : "HTTP", `Device request failed (HTTP ${response.status})`);
       }
       const text = await readBounded(response);
-      try { return JSON.parse(text) as unknown; } catch { return text; }
+      try { return parseDeviceJson(text); } catch { return text; }
     } catch (error) {
       if (error instanceof HikvisionError) throw error;
       if (signal.aborted || (error instanceof Error && ["AbortError", "TimeoutError"].includes(error.name))) {

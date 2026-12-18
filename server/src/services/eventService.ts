@@ -4,6 +4,7 @@ import { prisma } from "../db.js";
 import { isValidCardNo, normalizeCardNo } from "../lib/card.js";
 import { clientForDevice } from "./deviceService.js";
 import { fetchAcsEvents } from "../integrations/hikvision/hikvisionApi.js";
+import { OverflowJsonNumber } from "../integrations/hikvision/jsonNumbers.js";
 
 type EventFilters = { from?: Date; to?: Date; deviceId?: string; personId?: string; result?: AccessEventResult; q?: string; page: number; pageSize: number };
 const text = (value: unknown): string | null => typeof value === "string" && value.trim() ? value.trim() : typeof value === "number" && Number.isFinite(value) ? String(value) : null;
@@ -39,33 +40,78 @@ function stableJson(value: unknown): string {
   return parts.join("");
 }
 
+// Every node is tagged, so vendor objects/strings can never impersonate a
+// non-finite number. Kept as text to avoid Prisma's recursive JSON traversal.
+function taggedJson(value: unknown): string {
+  type Part = { value: unknown } | { token: string };
+  const stack: Part[] = [{ value }];
+  const parts: string[] = [];
+  while (stack.length) {
+    const part = stack.pop()!;
+    if ("token" in part) { parts.push(part.token); continue; }
+    const current = part.value;
+    if (current instanceof OverflowJsonNumber) {
+      parts.push(`["nonfinite-json-number",${JSON.stringify(current.source)}]`);
+    } else if (Array.isArray(current)) {
+      parts.push('["array",[');
+      stack.push({ token: "]]" });
+      for (let i = current.length - 1; i >= 0; i--) {
+        stack.push({ value: current[i] });
+        if (i > 0) stack.push({ token: "," });
+      }
+    } else if (current && typeof current === "object") {
+      const object = current as Record<string, unknown>;
+      const keys = Object.keys(object).sort();
+      parts.push('["object",[');
+      stack.push({ token: "]]" });
+      for (let i = keys.length - 1; i >= 0; i--) {
+        stack.push({ token: "]" }, { value: object[keys[i]] }, { token: "," }, { token: JSON.stringify(keys[i]) }, { token: "[" });
+        if (i > 0) stack.push({ token: "," });
+      }
+    } else if (typeof current === "number" && !Number.isFinite(current)) {
+      const kind = Number.isNaN(current) ? "nan" : current > 0 ? "positive-infinity" : "negative-infinity";
+      parts.push(`["nonfinite",${JSON.stringify(kind)}]`);
+    } else if (current === null) {
+      parts.push('["null"]');
+    } else {
+      parts.push(`[${JSON.stringify(typeof current)},${JSON.stringify(current) ?? "null"}]`);
+    }
+  }
+  return parts.join("");
+}
+
 // Keep Prisma and PostgreSQL JSON serialization safely shallow. The complete
 // canonical JSON remains recoverable in a string in the quarantine record.
 function unsafeJsonReason(value: unknown): string | null {
   const unsafeText = /\u0000|[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
   const stack: { value: unknown; depth: number }[] = [{ value, depth: 0 }];
+  let reason: string | null = null;
   while (stack.length) {
     const current = stack.pop()!;
-    if (typeof current.value === "string" && unsafeText.test(current.value)) return "Event contains JSON incompatible with database";
+    if (current.value instanceof OverflowJsonNumber) return "Event contains non-finite number";
+    if (typeof current.value === "number" && !Number.isFinite(current.value)) return "Event contains non-finite number";
+    if (typeof current.value === "string" && unsafeText.test(current.value)) reason ??= "Event contains JSON incompatible with database";
     if (!current.value || typeof current.value !== "object") continue;
-    if (current.depth >= 100) return "Event nesting exceeds safe limit";
+    if (current.depth >= 100) reason ??= "Event nesting exceeds safe limit";
     for (const [key, child] of Object.entries(current.value)) {
-      if (unsafeText.test(key)) return "Event contains JSON incompatible with database";
+      if (unsafeText.test(key)) reason ??= "Event contains JSON incompatible with database";
       stack.push({ value: child, depth: current.depth + 1 });
     }
   }
-  return null;
+  return reason;
 }
 
 export async function ingestEvents(deviceId: string, rawEvents: unknown[]) {
   for (const item of rawEvents) {
     const unsafeReason = unsafeJsonReason(item);
     if (unsafeReason) {
-      const json = stableJson(item);
-      const dedupeKey = createHash("sha256").update(JSON.stringify(deviceId)).update(json).digest("hex");
+      const hasNonFinite = unsafeReason === "Event contains non-finite number";
+      const encoding = hasNonFinite ? "tagged-json-v1" : "canonical-json-text";
+      const json = hasNonFinite ? taggedJson(item) : stableJson(item);
+      const dedupeKey = createHash("sha256").update(JSON.stringify(deviceId)).update(hasNonFinite ? "tagged-json-v1:" : "").update(json).digest("hex");
       await prisma.eventQuarantine.upsert({
         where: { dedupeKey }, update: {},
-        create: { deviceId, dedupeKey, error: unsafeReason, rawPayload: { encoding: "canonical-json-text", json } },
+        create: { deviceId, dedupeKey, error: unsafeReason, rawPayload: { encoding, json } },
       });
       continue;
     }
