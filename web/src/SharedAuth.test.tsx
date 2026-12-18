@@ -49,6 +49,116 @@ function application(queryClient = client()) {
 }
 
 describe("autenticación compartida entre pestañas", () => {
+  it("bloquea /me al recargar con un logout aún en cola", async () => {
+    let release!: () => void;
+    const held = new Promise<void>(resolve => { release = resolve; });
+    const calls: string[] = [];
+    vi.stubGlobal("fetch", async (url: string) => {
+      calls.push(url);
+      if (url === "/api/auth/login") await held;
+      return response({ user: oldUser });
+    });
+    const a = tab(); const b = tab();
+    await a.ui.findByText("Anterior"); await b.ui.findByText("Anterior");
+    fireEvent.click(a.ui.getByText("Ingresar"));
+    await waitFor(() => expect(calls).toContain("/api/auth/login"));
+    fireEvent.click(b.ui.getByText("Salir"));
+    b.unmount();
+    calls.length = 0;
+    const fresh = application();
+    expect(window.localStorage.getItem(marker)).toBeTruthy();
+    expect(within(fresh.container).getByRole("alert")).toHaveTextContent(/no se confirmó.*puede seguir activa/i);
+    expect(calls).toEqual([]);
+    await act(async () => { release(); });
+  });
+  it("exige reintentar el login en cola en otra pestaña si falla el logout", async () => {
+    let fail!: () => void;
+    const held = new Promise<void>(resolve => { fail = resolve; });
+    const calls: string[] = [];
+    vi.stubGlobal("fetch", async (url: string) => {
+      if (url === "/api/auth/me") return response({ user: oldUser });
+      calls.push(url);
+      if (url === "/api/auth/logout") { await held; throw new Error("Offline"); }
+      return response({ user: newUser, devices: [], total: 0 });
+    });
+    const a = tab();
+    await a.ui.findByText("Anterior");
+    fireEvent.click(a.ui.getByText("Salir"));
+    await waitFor(() => expect(calls).toEqual(["/api/auth/logout"]));
+    application();
+    fireEvent.change(screen.getByLabelText("Usuario"), { target: { value: "new" } });
+    fireEvent.change(screen.getByLabelText("Contraseña"), { target: { value: "password" } });
+    const submit = screen.getByRole("button", { name: "Entrar" });
+    fireEvent.click(submit);
+    await act(async () => { fail(); });
+    expect(calls).toEqual(["/api/auth/logout"]);
+    expect(window.localStorage.getItem(marker)).toBeTruthy();
+    expect(screen.getByRole("alert")).toHaveTextContent(/no se confirmó.*vuelva a pulsar/i);
+    fireEvent.click(submit);
+    expect(await screen.findByRole("heading", { name: "Resumen" })).toBeInTheDocument();
+    expect(window.localStorage.getItem(marker)).toBeNull();
+  });
+  it("ignora eventos de logout fuera de orden después del nuevo login", async () => {
+    let cookieUser = oldUser;
+    vi.stubGlobal("fetch", async (url: string) => {
+      if (url === "/api/auth/logout") throw new Error("Offline");
+      if (url === "/api/auth/login") cookieUser = newUser;
+      return response({ user: cookieUser });
+    });
+    const a = tab(); const b = tab();
+    await a.ui.findByText("Anterior"); await b.ui.findByText("Anterior");
+    await act(async () => { fireEvent.click(a.ui.getByText("Salir")); });
+    const attempt = window.localStorage.getItem(marker);
+    expect(attempt).toBeTruthy();
+    fireEvent.click(b.ui.getByText("Ingresar"));
+    await b.ui.findByText("Nueva");
+    expect(window.localStorage.getItem(marker)).toBeNull();
+    b.queryClient.setQueryData(["persons"], ["privado"]);
+    await act(async () => {
+      window.dispatchEvent(new StorageEvent("storage", { key: marker, oldValue: attempt }));
+      window.dispatchEvent(new StorageEvent("storage", { key: marker, newValue: attempt }));
+    });
+    expect(b.queryClient.getQueryData(["persons"])).toEqual(["privado"]);
+    expect(b.ui.getByText("Nueva")).toBeInTheDocument();
+  });
+  it("no envía credenciales con almacenamiento de solo lectura", async () => {
+    const calls: string[] = [];
+    vi.stubGlobal("fetch", async (url: string) => { calls.push(url); return response({}, 401); });
+    application();
+    await screen.findByLabelText("Usuario");
+    vi.spyOn(window.localStorage, "setItem").mockImplementation(() => { throw new Error("blocked"); });
+    fireEvent.change(screen.getByLabelText("Usuario"), { target: { value: "new" } });
+    fireEvent.change(screen.getByLabelText("Contraseña"), { target: { value: "password" } });
+    await act(async () => { fireEvent.click(screen.getByText("Entrar")); });
+    expect(calls).not.toContain("/api/auth/login");
+    expect(screen.getByRole("alert")).toHaveTextContent(/almacenamiento/i);
+  });
+  it("no restaura /me si el almacenamiento ya es de solo lectura al arrancar", async () => {
+    const fetchMock = vi.fn(async () => response({ user: oldUser }));
+    vi.stubGlobal("fetch", fetchMock);
+    vi.spyOn(window.localStorage, "setItem").mockImplementation(() => { throw new Error("blocked"); });
+    application();
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(screen.getByRole("alert")).toHaveTextContent(/almacenamiento/i);
+  });
+  it("no deja un marcador antiguo si se intercalan dos escrituras de logout", async () => {
+    vi.stubGlobal("fetch", async (url: string) => response(url === "/api/auth/me" ? { user: oldUser } : { ok: true }));
+    const a = tab(); const b = tab();
+    await a.ui.findByText("Anterior"); await b.ui.findByText("Anterior");
+    const write = window.localStorage.setItem.bind(window.localStorage);
+    let interleaved = false;
+    vi.spyOn(window.localStorage, "setItem").mockImplementation((key, value) => {
+      if (key === marker && !interleaved) {
+        interleaved = true;
+        fireEvent.click(b.ui.getByText("Salir"));
+      }
+      write(key, value);
+    });
+    await act(async () => { fireEvent.click(a.ui.getByText("Salir")); });
+    expect(interleaved).toBe(true);
+    expect(window.localStorage.getItem(marker)).toBeNull();
+    expect(b.ui.getByText("Sin sesión")).toBeInTheDocument();
+  });
   it("serializa logout y login de dos proveedores y conserva la nueva cookie", async () => {
     let cookie = "old";
     let resolveLogout!: () => void;
