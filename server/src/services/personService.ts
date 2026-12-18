@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto";
 import { Prisma } from "@prisma/client";
 import { prisma } from "../db.js";
 import { normalizeCardNo } from "../lib/card.js";
+import { markPersonDeviceSyncPending } from "./accessService.js";
 
 const relations = {
   cards: true,
@@ -26,8 +27,14 @@ function present(person: PersonWithRelations) {
   };
 }
 
-// TODO(Task 7): enqueue or mark the affected person/device syncs for provisioning or revocation.
-export async function markPersonSyncPending(_personId: string): Promise<void> {}
+export async function markPersonSyncPending(personId: string, tx: Prisma.TransactionClient = prisma): Promise<void> {
+  const [syncs, rules] = await Promise.all([
+    tx.personDeviceSync.findMany({ where: { personId }, select: { deviceId: true } }),
+    tx.accessRule.findMany({ where: { personId }, select: { deviceId: true } }),
+  ]);
+  const deviceIds = new Set([...syncs, ...rules].map(({ deviceId }) => deviceId));
+  for (const deviceId of [...deviceIds].sort()) await markPersonDeviceSyncPending(personId, deviceId, tx);
+}
 
 export async function listPersons() {
   return (await prisma.person.findMany({ include: relations, orderBy: { createdAt: "asc" } })).map(present);
@@ -55,8 +62,11 @@ export async function createPerson(data: PersonInput) {
 }
 
 export async function updatePerson(id: string, data: Partial<PersonInput>) {
-  const person = await prisma.person.update({ where: { id }, data, include: relations });
-  await markPersonSyncPending(id);
+  const person = await prisma.$transaction(async (tx) => {
+    const updated = await tx.person.update({ where: { id }, data, include: relations });
+    await markPersonSyncPending(id, tx);
+    return updated;
+  });
   return present(person);
 }
 
@@ -65,17 +75,21 @@ export async function deactivatePerson(id: string) {
 }
 
 export async function addCard(personId: string, cardNo: string, type?: string) {
-  const person = await prisma.person.findUnique({ where: { id: personId } });
-  if (!person) return null;
-  const card = await prisma.card.create({
-    data: { personId, cardNo, cardNoNormalized: normalizeCardNo(cardNo), ...(type === undefined ? {} : { type }) },
+  return prisma.$transaction(async (tx) => {
+    const person = await tx.person.findUnique({ where: { id: personId } });
+    if (!person) return null;
+    const card = await tx.card.create({
+      data: { personId, cardNo, cardNoNormalized: normalizeCardNo(cardNo), ...(type === undefined ? {} : { type }) },
+    });
+    await markPersonSyncPending(personId, tx);
+    return card;
   });
-  await markPersonSyncPending(personId);
-  return card;
 }
 
 export async function removeCard(personId: string, cardId: string) {
   // Including the owner in the update predicate prevents cross-person revocation.
-  await prisma.card.update({ where: { id: cardId, personId }, data: { active: false } });
-  await markPersonSyncPending(personId);
+  await prisma.$transaction(async (tx) => {
+    await tx.card.update({ where: { id: cardId, personId }, data: { active: false } });
+    await markPersonSyncPending(personId, tx);
+  });
 }

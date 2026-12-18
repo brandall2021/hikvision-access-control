@@ -1,10 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const store: { persons: any[]; cards: any[]; events: any[]; users: any[] } = {
-  persons: [], cards: [], events: [], users: [],
+const store: { persons: any[]; cards: any[]; events: any[]; users: any[]; syncs: any[] } = {
+  persons: [], cards: [], events: [], users: [], syncs: [],
 };
 let seq = 0;
 let listFailure: Error | undefined;
+let failMarkerAt = 0;
 const uuid = () => `00000000-0000-4000-8000-${String(++seq).padStart(12, "0")}`;
 const error = (code: string) => Object.assign(new Error(code), { code });
 const withRelations = (person: any, include?: any) => ({
@@ -61,7 +62,33 @@ vi.mock("../db.js", () => {
         return card;
       },
     },
-    $transaction: async (callback: any) => callback(prisma),
+    accessRule: {
+      findMany: async ({ where }: any) => store.persons
+        .filter((person) => person.id === where.personId)
+        .flatMap((person) => person.accessRules ?? []),
+    },
+    personDeviceSync: {
+      findMany: async ({ where }: any) => store.syncs.filter((sync) => sync.personId === where.personId),
+      upsert: async ({ where, create, update }: any) => {
+        if (failMarkerAt && --failMarkerAt === 0) throw new Error("marker write failed");
+        const { personId, deviceId } = where.personId_deviceId;
+        let sync = store.syncs.find((row) => row.personId === personId && row.deviceId === deviceId);
+        if (sync) Object.assign(sync, update);
+        else {
+          sync = { id: uuid(), lastSyncAt: null, lastError: null, payloadHash: null, ...create };
+          store.syncs.push(sync);
+        }
+        return sync;
+      },
+    },
+    $transaction: async (callback: any) => {
+      const snapshot = structuredClone({ persons: store.persons, cards: store.cards, syncs: store.syncs });
+      try { return await callback(prisma); }
+      catch (error) {
+        store.persons = snapshot.persons; store.cards = snapshot.cards; store.syncs = snapshot.syncs;
+        throw error;
+      }
+    },
   };
   return { prisma };
 });
@@ -77,8 +104,88 @@ async function setup(role: "ADMIN" | "OPERATOR" | "VIEWER" = "OPERATOR") {
 
 describe("persons and cards", () => {
   beforeEach(() => {
-    store.persons = []; store.cards = []; store.events = []; store.users = []; seq = 0; listFailure = undefined;
+    store.persons = []; store.cards = []; store.events = []; store.users = []; store.syncs = []; seq = 0; listFailure = undefined; failMarkerAt = 0;
   });
+
+  it("marks historical and configured devices pending on person edit and deactivation", async () => {
+    const { app, headers } = await setup();
+    const person = (await app.inject({ method: "POST", url: "/api/persons", headers, payload: { firstName: "Ana", lastName: "Lopez" } })).json().person;
+    const historicalDevice = uuid(), configuredDevice = uuid(), sharedDevice = uuid(), otherPerson = uuid();
+    const makeRule = (deviceId: string, enabled: boolean) => ({
+      id: uuid(), personId: person.id, deviceId, scheduleId: uuid(), enabled,
+      device: { id: deviceId, name: "Terminal", location: null },
+      schedule: { id: uuid(), name: "Schedule", description: null, windows: [] },
+    });
+    store.persons[0].accessRules = [makeRule(configuredDevice, false), makeRule(sharedDevice, true)];
+    store.syncs.push(
+      { id: uuid(), personId: person.id, deviceId: historicalDevice, status: "SYNCED", lastSyncAt: null, lastError: null, payloadHash: "old" },
+      { id: uuid(), personId: person.id, deviceId: sharedDevice, status: "SYNCED", lastSyncAt: null, lastError: null, payloadHash: null },
+      { id: uuid(), personId: otherPerson, deviceId: historicalDevice, status: "SYNCED", lastSyncAt: null, lastError: null, payloadHash: null },
+    );
+    const url = `/api/persons/${person.id}`;
+    expect((await app.inject({ method: "PUT", url, headers, payload: { firstName: "Maria" } })).statusCode).toBe(200);
+    expect(store.syncs.filter((s) => s.personId === person.id)).toEqual(expect.arrayContaining([
+      expect.objectContaining({ deviceId: historicalDevice, status: "PENDING", payloadHash: "old" }),
+      expect.objectContaining({ deviceId: configuredDevice, status: "PENDING" }),
+      expect.objectContaining({ deviceId: sharedDevice, status: "PENDING" }),
+    ]));
+    expect(store.syncs.filter((s) => s.personId === person.id)).toHaveLength(3);
+    expect(store.syncs.find((s) => s.personId === otherPerson).status).toBe("SYNCED");
+    store.syncs.filter((s) => s.personId === person.id).forEach((s) => { s.status = "SYNCED"; });
+    expect((await app.inject({ method: "DELETE", url, headers })).statusCode).toBe(200);
+    expect(store.syncs.filter((s) => s.personId === person.id).map((s) => s.status)).toEqual(["PENDING", "PENDING", "PENDING"]);
+    expect(store.persons[0].accessRules).toHaveLength(2);
+    await app.close();
+  });
+
+  it("marks historical and configured device pairs pending on card addition and revocation", async () => {
+    const { app, headers } = await setup();
+    const person = (await app.inject({ method: "POST", url: "/api/persons", headers, payload: { firstName: "A", lastName: "B" } })).json().person;
+    const oldDevice = uuid(), configuredDevice = uuid();
+    store.syncs.push({ id: uuid(), personId: person.id, deviceId: oldDevice, status: "SYNCED", lastSyncAt: null, lastError: null, payloadHash: null });
+    store.persons[0].accessRules = [{ id: uuid(), personId: person.id, deviceId: configuredDevice, scheduleId: uuid(), enabled: false,
+      device: { id: configuredDevice, name: "Terminal", location: null }, schedule: { id: uuid(), name: "Daily", description: null, windows: [] } }];
+    const url = `/api/persons/${person.id}/cards`;
+    const added = await app.inject({ method: "POST", url, headers, payload: { cardNo: "1234" } });
+    expect(added.statusCode).toBe(201);
+    expect(store.syncs).toEqual(expect.arrayContaining([
+      expect.objectContaining({ personId: person.id, deviceId: oldDevice, status: "PENDING" }),
+      expect.objectContaining({ personId: person.id, deviceId: configuredDevice, status: "PENDING" }),
+    ]));
+    store.syncs.forEach((s) => { s.status = "SYNCED"; });
+    expect((await app.inject({ method: "DELETE", url: `${url}/${added.json().card.id}`, headers })).statusCode).toBe(200);
+    expect(store.syncs.map((s) => s.status)).toEqual(["PENDING", "PENDING"]);
+    expect(store.cards[0].active).toBe(false);
+    await app.close();
+  });
+
+  it.each(["edit", "deactivate", "add card", "remove card"] as const)(
+    "rolls back %s and earlier pending writes if a marker fails", async (operation) => {
+      const { app, headers } = await setup();
+      const person = (await app.inject({ method: "POST", url: "/api/persons", headers, payload: { firstName: "A", lastName: "B" } })).json().person;
+      const cardsUrl = `/api/persons/${person.id}/cards`;
+      const card = (await app.inject({ method: "POST", url: cardsUrl, headers, payload: { cardNo: "1234" } })).json().card;
+      store.syncs.push(
+        { id: uuid(), personId: person.id, deviceId: uuid(), status: "SYNCED", lastSyncAt: null, lastError: null, payloadHash: null },
+        { id: uuid(), personId: person.id, deviceId: uuid(), status: "SYNCED", lastSyncAt: null, lastError: null, payloadHash: null },
+      );
+      failMarkerAt = 2;
+      const personUrl = `/api/persons/${person.id}`;
+      const response = operation === "edit"
+        ? await app.inject({ method: "PUT", url: personUrl, headers, payload: { firstName: "Changed" } })
+        : operation === "deactivate"
+          ? await app.inject({ method: "DELETE", url: personUrl, headers })
+          : operation === "add card"
+            ? await app.inject({ method: "POST", url: cardsUrl, headers, payload: { cardNo: "5678" } })
+            : await app.inject({ method: "DELETE", url: `${cardsUrl}/${card.id}`, headers });
+      expect(response.statusCode).toBe(500);
+      expect(store.persons[0]).toMatchObject({ firstName: "A", active: true });
+      expect(store.cards).toHaveLength(1);
+      expect(store.cards[0]).toMatchObject({ id: card.id, active: true });
+      expect(store.syncs.map((s) => s.status)).toEqual(["SYNCED", "SYNCED"]);
+      await app.close();
+    },
+  );
 
   it("creates distinct stable employee numbers and returns cards and access summary", async () => {
     const { app, headers } = await setup();
