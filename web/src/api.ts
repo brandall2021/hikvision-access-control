@@ -12,8 +12,20 @@ export type Sync = { personId: string; deviceId: string; status: "PENDING" | "ER
 export class ApiError extends Error {
   constructor(message: string, public status: number) { super(message); }
 }
+let sessionGeneration = 0;
+const unauthorizedListeners = new Set<() => void>();
+export function sessionChanged() { sessionGeneration++; }
+export function onUnauthorized(listener: () => void) {
+  unauthorizedListeners.add(listener);
+  return () => { unauthorizedListeners.delete(listener); };
+}
 export async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
+  const generation = sessionGeneration;
   const response = await fetch(path, { ...init, credentials: "include", headers: { ...(init.body ? { "Content-Type": "application/json" } : {}), ...init.headers } });
+  if (response.status === 401 && path !== "/api/auth/login" && generation === sessionGeneration) {
+    sessionChanged();
+    unauthorizedListeners.forEach(listener => listener());
+  }
   const data = await response.json();
   if (!response.ok) throw new ApiError(data.error || "Error de solicitud", response.status);
   return data as T;
