@@ -3,12 +3,12 @@ import fastifyPlugin from "fastify-plugin";
 import fastifyJwt from "@fastify/jwt";
 import fastifyCookie from "@fastify/cookie";
 import { env } from "../env.js";
-import { findById, toSafeUser, type Role, type SafeUser } from "../services/userService.js";
+import { findSafeById, type Role, type SafeUser } from "../services/userService.js";
 
 declare module "@fastify/jwt" {
   interface FastifyJWT {
-    payload: { sub: string; username: string; role: Role };
-    user: { sub: string; username: string; role: Role };
+    payload: { id: string; sub: string; username: string; role: Role };
+    user: { id: string; sub: string; username: string; role: Role };
   }
 }
 
@@ -23,9 +23,10 @@ declare module "fastify" {
 }
 
 async function authPluginImpl(app: FastifyInstance) {
-  await app.register(fastifyCookie);
-  await app.register(fastifyJwt, {
+  app.register(fastifyCookie);
+  app.register(fastifyJwt, {
     secret: env.JWT_SECRET,
+    verify: { requiredClaims: ["exp", "id"] },
     cookie: {
       cookieName: "session",
       signed: false,
@@ -38,11 +39,11 @@ async function authPluginImpl(app: FastifyInstance) {
     } catch {
       return reply.code(401).send({ error: "Unauthorized" });
     }
-    const user = await findById(request.user.sub);
+    const user = await findSafeById(request.user.id);
     if (!user || !user.active) {
       return reply.code(401).send({ error: "Unauthorized" });
     }
-    request.currentUser = toSafeUser(user);
+    request.currentUser = user;
   });
 
   app.decorate("requireRole", (...roles: Role[]) => {
@@ -54,11 +55,11 @@ async function authPluginImpl(app: FastifyInstance) {
         } catch {
           return reply.code(401).send({ error: "Unauthorized" });
         }
-        const user = await findById(request.user.sub);
+        const user = await findSafeById(request.user.id);
         if (!user || !user.active) {
           return reply.code(401).send({ error: "Unauthorized" });
         }
-        request.currentUser = toSafeUser(user);
+        request.currentUser = user;
       }
       if (!roles.includes(request.currentUser.role)) {
         return reply.code(403).send({ error: "Forbidden" });

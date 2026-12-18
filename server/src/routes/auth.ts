@@ -1,6 +1,10 @@
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
+import { env } from "../env.js";
 import { authenticate } from "../services/userService.js";
+
+const sessionTtlSeconds = 8 * 60 * 60;
+const sessionCookieSecure = env.NODE_ENV === "production";
 
 const LoginBody = z.object({
   username: z.string().min(1),
@@ -17,16 +21,21 @@ export async function authRoutes(app: FastifyInstance) {
     if (!user) {
       return reply.code(401).send({ error: "Invalid credentials" });
     }
-    const token = app.jwt.sign({
-      sub: user.id,
-      username: user.username,
-      role: user.role,
-    });
+    const token = app.jwt.sign(
+      {
+        id: user.id,
+        sub: user.id,
+        username: user.username,
+        role: user.role,
+      },
+      { expiresIn: sessionTtlSeconds },
+    );
     reply.setCookie("session", token, {
       httpOnly: true,
       sameSite: "lax",
       path: "/",
-      secure: false,
+      secure: sessionCookieSecure,
+      maxAge: sessionTtlSeconds,
     });
     return reply.send({ user });
   });

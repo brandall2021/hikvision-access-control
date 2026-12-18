@@ -27,7 +27,7 @@ function isUniqueViolation(err: unknown) {
 }
 
 function isNotFound(err: unknown) {
-  return (err as any)?.code === "P2025" || (err as Error)?.message === "not found";
+  return (err as any)?.code === "P2025";
 }
 
 export async function userRoutes(app: FastifyInstance) {

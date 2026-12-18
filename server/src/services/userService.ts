@@ -26,12 +26,17 @@ export function toSafeUser(user: any): SafeUser {
   };
 }
 
-export async function findByUsername(username: string) {
+async function findByUsername(username: string) {
   return prisma.user.findUnique({ where: { username } });
 }
 
-export async function findById(id: string) {
+async function findById(id: string) {
   return prisma.user.findUnique({ where: { id } });
+}
+
+export async function findSafeById(id: string): Promise<SafeUser | null> {
+  const user = await findById(id);
+  return user ? toSafeUser(user) : null;
 }
 
 export async function listUsers(): Promise<SafeUser[]> {

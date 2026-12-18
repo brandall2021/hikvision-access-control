@@ -1,4 +1,6 @@
 import { describe, it, expect, beforeEach, vi } from "vitest";
+import Fastify from "fastify";
+import { authPlugin } from "../auth/authPlugin.js";
 import { hashPassword } from "../lib/password.js";
 
 // In-memory mock for prisma. No real DB.
@@ -14,15 +16,23 @@ type UserRow = {
 };
 
 const store = { users: [] as UserRow[] };
+const failures: { create?: unknown; update?: unknown; delete?: unknown } = {};
 let idSeq = 0;
 const uuid = () => {
   idSeq += 1;
   return `00000000-0000-4000-8000-${String(idSeq).padStart(12, "0")}`;
 };
 
+function prismaError(code: string) {
+  return Object.assign(new Error(code), { code });
+}
+
 function resetStore() {
   store.users = [];
   idSeq = 0;
+  delete failures.create;
+  delete failures.update;
+  delete failures.delete;
 }
 
 vi.mock("../db.js", () => {
@@ -50,6 +60,7 @@ vi.mock("../db.js", () => {
         return rows;
       },
       create: async ({ data }: any) => {
+        if (failures.create) throw failures.create;
         const now = new Date();
         const row: UserRow = {
           id: uuid(),
@@ -62,14 +73,16 @@ vi.mock("../db.js", () => {
         return row;
       },
       update: async ({ where, data }: any) => {
+        if (failures.update) throw failures.update;
         const idx = store.users.findIndex((u) => u.id === where.id);
-        if (idx < 0) throw new Error("not found");
+        if (idx < 0) throw prismaError("P2025");
         store.users[idx] = { ...store.users[idx], ...data, updatedAt: new Date() };
         return store.users[idx];
       },
       delete: async ({ where }: any) => {
+        if (failures.delete) throw failures.delete;
         const idx = store.users.findIndex((u) => u.id === where.id);
-        if (idx < 0) throw Object.assign(new Error("not found"), { code: "P2025" });
+        if (idx < 0) throw prismaError("P2025");
         return store.users.splice(idx, 1)[0];
       },
       count: async () => store.users.length,
@@ -78,17 +91,25 @@ vi.mock("../db.js", () => {
   return { prisma };
 });
 
-// Set env before importing app/env-dependent modules.
-process.env.DATABASE_URL = process.env.DATABASE_URL || "postgresql://u:p@localhost:5432/db?schema=public";
-process.env.APP_SECRET = process.env.APP_SECRET || "test-app-secret-123456";
-process.env.JWT_SECRET = process.env.JWT_SECRET || "test-jwt-secret-123456";
-process.env.PORT = process.env.PORT || "3001";
-process.env.POLL_INTERVAL_MS = process.env.POLL_INTERVAL_MS || "60000";
-process.env.ADMIN_INITIAL_PASSWORD = "admin123";
-
 async function getBuildApp() {
   const mod = await import("../app.js");
   return mod.buildApp;
+}
+
+// Route-only placeholder: Task 4 owns the real /api/persons route.
+function buildPersonsAuthTestApp() {
+  const app = Fastify({ logger: false });
+  app.register(authPlugin);
+  app.get(
+    "/api/persons",
+    {
+      preHandler: async (request, reply) => {
+        await app.requireAuth(request, reply);
+      },
+    },
+    async () => ({ persons: [] }),
+  );
+  return app;
 }
 
 async function seedAdmin(): Promise<UserRow> {
@@ -194,8 +215,7 @@ describe("auth", () => {
   });
 
   it("unauthenticated GET /api/persons gets 401", async () => {
-    const buildApp = await getBuildApp();
-    const app = await buildApp();
+    const app = buildPersonsAuthTestApp();
     const res = await app.inject({ method: "GET", url: "/api/persons" });
     expect(res.statusCode).toBe(401);
     await app.close();
@@ -297,5 +317,135 @@ describe("auth", () => {
     expect(logout.statusCode).toBe(200);
     expect(String(logout.headers["set-cookie"])).toContain("session=;");
     await app.close();
+  });
+
+  it("maps Prisma P2002 to 409 on user create and update", async () => {
+    const admin = await seedAdmin();
+    const buildApp = await getBuildApp();
+    const app = await buildApp();
+    const loginRes = await login(app, "admin", "admin123");
+    const headers = { cookie: cookieFrom(loginRes) };
+
+    failures.create = prismaError("P2002");
+    const create = await app.inject({
+      method: "POST",
+      url: "/api/users",
+      headers,
+      payload: { name: "Duplicate", username: "admin", password: "secret123", role: "VIEWER" },
+    });
+    expect(create.statusCode).toBe(409);
+
+    delete failures.create;
+    failures.update = prismaError("P2002");
+    const update = await app.inject({
+      method: "PATCH",
+      url: `/api/users/${admin.id}`,
+      headers,
+      payload: { name: "Renamed" },
+    });
+    expect(update.statusCode).toBe(409);
+    await app.close();
+  });
+
+  it("maps Prisma P2025 to 404 on user update and delete", async () => {
+    await seedAdmin();
+    const missingId = "00000000-0000-4000-8000-999999999999";
+    const buildApp = await getBuildApp();
+    const app = await buildApp();
+    const loginRes = await login(app, "admin", "admin123");
+    const headers = { cookie: cookieFrom(loginRes) };
+
+    failures.update = prismaError("P2025");
+    const update = await app.inject({
+      method: "PATCH",
+      url: `/api/users/${missingId}`,
+      headers,
+      payload: { name: "Missing" },
+    });
+    expect(update.statusCode).toBe(404);
+
+    delete failures.update;
+    failures.delete = prismaError("P2025");
+    const del = await app.inject({
+      method: "DELETE",
+      url: `/api/users/${missingId}`,
+      headers,
+    });
+    expect(del.statusCode).toBe(404);
+    await app.close();
+  });
+
+  it("does not map generic errors to 404", async () => {
+    const admin = await seedAdmin();
+    failures.update = new Error("not found");
+    const buildApp = await getBuildApp();
+    const app = await buildApp();
+    const loginRes = await login(app, "admin", "admin123");
+    const res = await app.inject({
+      method: "PATCH",
+      url: `/api/users/${admin.id}`,
+      headers: { cookie: cookieFrom(loginRes) },
+      payload: { name: "Renamed" },
+    });
+    expect(res.statusCode).toBe(500);
+    await app.close();
+  });
+
+  it("signs an expiring JWT and sets a matching cookie Max-Age", async () => {
+    const admin = await seedAdmin();
+    const buildApp = await getBuildApp();
+    const app = await buildApp();
+    const res = await login(app, "admin", "admin123");
+    const cookieHeader = String(res.headers["set-cookie"]);
+    expect(cookieHeader).toContain("HttpOnly");
+    expect(cookieHeader).toContain("SameSite=Lax");
+    expect(cookieHeader).toContain("Max-Age=28800");
+    expect(cookieHeader).not.toContain("Secure");
+
+    const token = cookieFrom(res).slice("session=".length);
+    const payload = JSON.parse(
+      Buffer.from(token.split(".")[1], "base64url").toString("utf8"),
+    );
+    expect(payload.id).toBe(admin.id);
+    expect(payload.sub).toBe(admin.id);
+    expect(payload.exp - payload.iat).toBe(28800);
+    await app.close();
+  });
+
+  it("rejects expired and legacy non-expiring session tokens", async () => {
+    const admin = await seedAdmin();
+    const buildApp = await getBuildApp();
+    const app = await buildApp();
+    const claims = { id: admin.id, sub: admin.id, username: admin.username, role: admin.role };
+    const expired = app.jwt.sign({ ...claims, exp: Math.floor(Date.now() / 1000) - 60 });
+    const noExpiry = app.jwt.sign(claims);
+    for (const token of [expired, noExpiry]) {
+      const response = await app.inject({
+        method: "GET",
+        url: "/api/auth/me",
+        headers: { cookie: `session=${token}` },
+      });
+      expect(response.statusCode).toBe(401);
+    }
+    await app.close();
+  });
+
+  it("sets Secure on the session cookie in production", async () => {
+    await seedAdmin();
+    const previousNodeEnv = process.env.NODE_ENV;
+    process.env.NODE_ENV = "production";
+    vi.resetModules();
+    try {
+      const { buildApp: buildProductionApp } = await import("../app.js");
+      const app = await buildProductionApp();
+      const res = await login(app, "admin", "admin123");
+      expect(res.statusCode).toBe(200);
+      expect(String(res.headers["set-cookie"])).toContain("Secure");
+      await app.close();
+    } finally {
+      if (previousNodeEnv === undefined) delete process.env.NODE_ENV;
+      else process.env.NODE_ENV = previousNodeEnv;
+      vi.resetModules();
+    }
   });
 });
