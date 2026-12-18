@@ -13,6 +13,11 @@ enum Role {
   VIEWER
 }
 
+enum DeviceProtocol {
+  HTTP
+  HTTPS
+}
+
 enum SyncStatus {
   PENDING
   SYNCED
@@ -45,6 +50,7 @@ model Device {
   location          String?
   ip                String
   port              Int       @default(80)
+  protocol          DeviceProtocol @default(HTTP)
   username          String
   passwordEncrypted String
   enabled           Boolean   @default(true)

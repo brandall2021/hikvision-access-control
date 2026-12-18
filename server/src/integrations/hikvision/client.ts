@@ -11,6 +11,34 @@ export class HikvisionError extends Error {
   }
 }
 
+const MAX_RESPONSE_BYTES = 1024 * 1024;
+
+function cancelResponse(response: Response) {
+  if (response.body) void response.body.cancel().catch(() => {});
+}
+
+async function readBounded(response: Response): Promise<string> {
+  if (!response.body) return "";
+  const reader = response.body.getReader();
+  const buffer = Buffer.allocUnsafe(MAX_RESPONSE_BYTES);
+  let size = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value.byteLength > MAX_RESPONSE_BYTES - size) {
+        void reader.cancel().catch(() => {});
+        throw new HikvisionError("RESPONSE", "Device response exceeds size limit");
+      }
+      buffer.set(value, size);
+      size += value.byteLength;
+    }
+    return buffer.toString("utf8", 0, size);
+  } finally {
+    reader.releaseLock();
+  }
+}
+
 function digestFields(header: string): Record<string, string> {
   const digest = header.match(/(?:^|,)\s*Digest\s+(.+)/i);
   if (!digest) throw new HikvisionError("AUTH", "Unsupported authentication challenge");
@@ -88,14 +116,15 @@ export class HikvisionClient {
       let response = await send();
       if (response.status === 401) {
         const challenge = response.headers.get("www-authenticate") ?? "";
+        cancelResponse(response);
         headers.Authorization = authorization(challenge, method, uri, this.options.username, this.options.password);
-        await response.body?.cancel();
         response = await send();
       }
       if (!response.ok) {
+        cancelResponse(response);
         throw new HikvisionError(response.status === 401 ? "AUTH" : "HTTP", `Device request failed (HTTP ${response.status})`);
       }
-      const text = await response.text();
+      const text = await readBounded(response);
       try { return JSON.parse(text) as unknown; } catch { return text; }
     } catch (error) {
       if (error instanceof HikvisionError) throw error;

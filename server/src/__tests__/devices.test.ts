@@ -11,7 +11,7 @@ vi.mock("../db.js", () => ({ prisma: {
     findUnique: async ({ where }: any) => state.rows.find((d) => d.id === where.id) ?? null,
     create: async ({ data }: any) => {
       if (state.dbFailure) throw new Error("passwordEncrypted: sensitive database input");
-      const row = { id, location: null, port: 80, enabled: true, lastSeenAt: null, lastSyncAt: null, lastError: null, createdAt: new Date(), updatedAt: new Date(), ...data };
+      const row = { id, location: null, port: 80, protocol: "HTTP", enabled: true, lastSeenAt: null, lastSyncAt: null, lastError: null, createdAt: new Date(), updatedAt: new Date(), ...data };
       state.rows.push(row); return row;
     },
     update: async ({ where, data }: any) => {
@@ -120,6 +120,49 @@ describe("devices", () => {
     expect(response.statusCode).toBe(500);
     expect(response.body).not.toContain("passwordEncrypted");
     expect(response.body).not.toContain("sensitive database input");
+    await app.close();
+  });
+
+  it("omits terminal username from all device responses for every role", async () => {
+    const { app, headers } = await setup();
+    const created = await app.inject({ method: "POST", url: "/api/devices", headers, payload });
+    expect(created.json().device).not.toHaveProperty("username");
+    const updated = await app.inject({ method: "PATCH", url: `/api/devices/${id}`, headers, payload: { username: "terminal-new" } });
+    expect(updated.json().device).not.toHaveProperty("username");
+    expect(state.rows[0].username).toBe("terminal-new");
+    for (const role of ["ADMIN", "OPERATOR", "VIEWER"]) {
+      state.role = role;
+      const detail = await app.inject({ method: "GET", url: `/api/devices/${id}`, headers });
+      const list = await app.inject({ method: "GET", url: "/api/devices", headers });
+      expect(detail.json().device).not.toHaveProperty("username");
+      expect(list.json().devices[0]).not.toHaveProperty("username");
+    }
+    await app.close();
+  });
+
+  it("persists HTTP/HTTPS selection and uses it for connection tests", async () => {
+    const { app, headers } = await setup();
+    const created = await app.inject({ method: "POST", url: "/api/devices", headers, payload: { ...payload, protocol: "HTTPS", port: 443 } });
+    expect(created.statusCode).toBe(201);
+    expect(created.json().device.protocol).toBe("HTTPS");
+    expect(state.rows[0].protocol).toBe("HTTPS");
+    expect((await app.inject({ method: "POST", url: `/api/devices/${id}/test-connection`, headers })).json().ok).toBe(true);
+    expect(vi.mocked(fetch).mock.calls[0][0]).toBe("https://192.0.2.10/ISAPI/System/deviceInfo");
+    const updated = await app.inject({ method: "PATCH", url: `/api/devices/${id}`, headers, payload: { protocol: "HTTP", port: 80 } });
+    expect(updated.json().device.protocol).toBe("HTTP");
+    expect(state.rows[0].protocol).toBe("HTTP");
+    await app.inject({ method: "POST", url: `/api/devices/${id}/test-connection`, headers });
+    expect(vi.mocked(fetch).mock.calls[2][0]).toBe("http://192.0.2.10/ISAPI/System/deviceInfo");
+    expect((await app.inject({ method: "PATCH", url: `/api/devices/${id}`, headers, payload: { protocol: "ftp" } })).statusCode).toBe(400);
+    await app.close();
+  });
+
+  it("defaults new devices to HTTP and keeps protocol on unrelated updates", async () => {
+    const { app, headers } = await setup();
+    const created = await app.inject({ method: "POST", url: "/api/devices", headers, payload });
+    expect(created.json().device.protocol).toBe("HTTP");
+    const updated = await app.inject({ method: "PATCH", url: `/api/devices/${id}`, headers, payload: { name: "New" } });
+    expect(updated.json().device.protocol).toBe("HTTP");
     await app.close();
   });
 });

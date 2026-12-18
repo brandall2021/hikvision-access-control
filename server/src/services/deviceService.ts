@@ -5,12 +5,12 @@ import { decryptSecret, encryptSecret } from "../lib/crypto.js";
 import { HikvisionClient, HikvisionError } from "../integrations/hikvision/client.js";
 import { getDeviceInfo } from "../integrations/hikvision/hikvisionApi.js";
 
-type DeviceInput = { name: string; location?: string | null; ip: string; port?: number; username: string; password: string; enabled?: boolean };
+type DeviceInput = { name: string; location?: string | null; ip: string; port?: number; protocol?: "HTTP" | "HTTPS"; username: string; password: string; enabled?: boolean };
 
 function toDeviceDto(device: Device) {
   return {
     id: device.id, name: device.name, location: device.location, ip: device.ip, port: device.port,
-    username: device.username, enabled: device.enabled, lastSeenAt: device.lastSeenAt,
+    protocol: device.protocol, enabled: device.enabled, lastSeenAt: device.lastSeenAt,
     lastSyncAt: device.lastSyncAt, lastError: device.lastError, createdAt: device.createdAt, updatedAt: device.updatedAt,
   };
 }
@@ -46,7 +46,7 @@ export async function testConnection(id: string) {
   let result: { ok: true; model?: string; deviceName?: string } | { ok: false; error: string };
   try {
     const client = new HikvisionClient({
-      host: device.ip, port: device.port, username: device.username,
+      host: device.ip, port: device.port, protocol: device.protocol === "HTTPS" ? "https" : "http", username: device.username,
       password: decryptSecret(device.passwordEncrypted, env.APP_SECRET),
     });
     result = { ok: true, ...await getDeviceInfo(client) };

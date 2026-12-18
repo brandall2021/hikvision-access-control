@@ -7,6 +7,7 @@ const body = z.object({
   location: z.string().trim().nullable().optional(),
   ip: z.string().ip(),
   port: z.number().int().min(1).max(65535).optional(),
+  protocol: z.enum(["HTTP", "HTTPS"]).optional(),
   username: z.string().min(1),
   password: z.string().min(1),
   enabled: z.boolean().optional(),

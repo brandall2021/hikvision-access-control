@@ -82,4 +82,50 @@ describe("Hikvision client", () => {
     vi.stubGlobal("fetch", vi.fn(async () => new Response("<unexpected/>")));
     await expect(getDeviceInfo(new HikvisionClient(config))).rejects.toMatchObject({ code: "RESPONSE" });
   });
+
+  it("rejects an oversized streamed response and cancels its unread body", async () => {
+    const cancel = vi.fn();
+    const stream = new ReadableStream({
+      start(controller) {
+        controller.enqueue(new Uint8Array(1024 * 1024 + 1));
+        controller.enqueue(new Uint8Array(1));
+        controller.close();
+      },
+      cancel,
+    });
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(stream)));
+    await expect(new HikvisionClient(config).get("/ISAPI/x")).rejects.toMatchObject({ code: "RESPONSE" });
+    expect(cancel).toHaveBeenCalledOnce();
+  });
+
+  it("accepts exactly 1 MiB and rejects excess bytes across multiple chunks", async () => {
+    const makeResponse = (extra: boolean) => new Response(new ReadableStream({
+      start(controller) {
+        controller.enqueue(new Uint8Array(1024 * 512).fill(65));
+        controller.enqueue(new Uint8Array(1024 * 512).fill(65));
+        if (extra) controller.enqueue(new Uint8Array([65]));
+        controller.close();
+      },
+    }), { headers: { "content-length": "1" } });
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValueOnce(makeResponse(false)).mockResolvedValueOnce(makeResponse(true)));
+    const client = new HikvisionClient(config);
+    expect((await client.get("/ISAPI/x") as string).length).toBe(1024 * 1024);
+    await expect(client.get("/ISAPI/x")).rejects.toMatchObject({ code: "RESPONSE" });
+  });
+
+  it("cancels response bodies on HTTP errors and unsupported Digest challenges", async () => {
+    const cancellations = [vi.fn(), vi.fn()];
+    const response = (status: number, cancel: () => void) => new Response(new ReadableStream({
+      start(controller) { controller.enqueue(new Uint8Array([1])); },
+      cancel,
+    }), { status });
+    vi.stubGlobal("fetch", vi.fn()
+      .mockResolvedValueOnce(response(500, cancellations[0]))
+      .mockResolvedValueOnce(response(401, cancellations[1])));
+    const client = new HikvisionClient(config);
+    await expect(client.get("/ISAPI/x")).rejects.toMatchObject({ code: "HTTP" });
+    await expect(client.get("/ISAPI/x")).rejects.toMatchObject({ code: "AUTH" });
+    expect(cancellations[0]).toHaveBeenCalledOnce();
+    expect(cancellations[1]).toHaveBeenCalledOnce();
+  });
 });
