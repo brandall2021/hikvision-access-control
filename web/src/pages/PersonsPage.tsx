@@ -1,0 +1,19 @@
+import { useState, type FormEvent } from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { Link } from "react-router-dom";
+import { api, write } from "../api";
+import { useAuth } from "../auth";
+import { QueryState } from "../components/Shared";
+import { SyncBadge } from "../components/SyncBadge";
+export function PersonsPage() {
+  const { user } = useAuth(); const client = useQueryClient(); const [search, setSearch] = useState("");
+  const persons = useQuery({ queryKey: ["persons"], queryFn: api.persons }); const sync = useQuery({ queryKey: ["pending"], queryFn: api.pending });
+  const create = useMutation({ mutationFn: (data: object) => write("/api/persons", "POST", data), onSuccess: () => client.invalidateQueries({ queryKey: ["persons"] }) });
+  function submit(e: FormEvent<HTMLFormElement>) { e.preventDefault(); const form = e.currentTarget; const f = new FormData(form); create.mutate({ firstName: f.get("firstName"), lastName: f.get("lastName"), document: f.get("document") || null }, { onSuccess: () => form.reset() }); }
+  const filtered = persons.data?.persons.filter(p => `${p.firstName} ${p.lastName} ${p.document ?? ""} ${p.employeeNo}`.toLowerCase().includes(search.toLowerCase()));
+  return <><header className="page-head"><div><h1>Personas</h1><p>Identidades y acceso configurado</p></div></header>
+    <section><label className="search">Buscar persona<input value={search} onChange={e => setSearch(e.target.value)} placeholder="Nombre, documento o identificador" /></label><QueryState loading={persons.isLoading || sync.isLoading} error={persons.error || sync.error} />
+      {filtered && (filtered.length ? <div className="table-wrap"><table><thead><tr><th>Persona</th><th>Documento</th><th>Estado</th><th>Sincronización</th></tr></thead><tbody>{filtered.map(p => <tr key={p.id}><td><Link to={`/persons/${p.id}`}>{p.firstName} {p.lastName}</Link><small className="sub mono">{p.employeeNo}</small></td><td>{p.document || "—"}</td><td>{p.active ? "Activa" : "Inactiva"}</td><td><SyncBadge status={sync.data?.syncs.find(s => s.personId === p.id)?.status} /></td></tr>)}</tbody></table></div> : <p className="empty">No hay personas que coincidan.</p>)}</section>
+    {user?.role !== "VIEWER" && <section><h2>Crear persona</h2><form className="form-grid" onSubmit={submit}><label>Nombre<input name="firstName" required /></label><label>Apellido<input name="lastName" required /></label><label>Documento<input name="document" /></label><button disabled={create.isPending}>Guardar persona</button></form>{create.isError && <p role="alert">No se pudo guardar la persona.</p>}</section>}
+  </>;
+}

@@ -1,0 +1,34 @@
+export type Role = "ADMIN" | "OPERATOR" | "VIEWER";
+export type User = { id: string; name?: string; username: string; role: Role; active?: boolean };
+export type Device = { id: string; name: string; location: string | null; ip: string; port: number; protocol: "HTTP" | "HTTPS"; enabled: boolean; lastSeenAt: string | null; lastSyncAt: string | null; lastError: string | null };
+export type Window = { dayOfWeek: number; startTime: string; endTime: string };
+export type Schedule = { id: string; name: string; windows: Window[] };
+export type Rule = { id: string; deviceId: string; scheduleId: string; enabled: boolean; device: Pick<Device, "id" | "name" | "location">; schedule: Schedule };
+export type Person = { id: string; firstName: string; lastName: string; document: string | null; employeeNo: string; active: boolean; notes: string | null; cards: { id: string; cardNo: string; active: boolean }[]; accessRules: Rule[] };
+export type Event = { id: string; eventTime: string; device: { name: string }; person: { firstName: string; lastName: string } | null; cardNo: string | null };
+export type EventPage = { events: Event[]; total: number; page: number; pageSize: number };
+export type Sync = { personId: string; deviceId: string; status: "PENDING" | "ERROR"; lastSyncAt: string | null; lastError: string | null };
+
+export class ApiError extends Error {
+  constructor(message: string, public status: number) { super(message); }
+}
+export async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
+  const response = await fetch(path, { ...init, credentials: "include", headers: { ...(init.body ? { "Content-Type": "application/json" } : {}), ...init.headers } });
+  const data = await response.json();
+  if (!response.ok) throw new ApiError(data.error || "Error de solicitud", response.status);
+  return data as T;
+}
+export const write = <T,>(path: string, method: string, data?: unknown) => request<T>(path, { method, ...(data === undefined ? {} : { body: JSON.stringify(data) }) });
+export const api = {
+  me: () => request<{ user: User }>("/api/auth/me"),
+  login: (username: string, password: string) => write<{ user: User }>("/api/auth/login", "POST", { username, password }),
+  logout: () => write("/api/auth/logout", "POST"),
+  devices: () => request<{ devices: Device[] }>("/api/devices"),
+  persons: () => request<{ persons: Person[] }>("/api/persons"),
+  person: (id: string) => request<{ person: Person }>(`/api/persons/${id}`),
+  schedules: () => request<{ schedules: Schedule[] }>("/api/schedules"),
+  pending: () => request<{ syncs: Sync[] }>("/api/sync/pending"),
+  events: (params: URLSearchParams) => request<EventPage>(`/api/events?${params}`),
+  summary: () => request<{ total: number }>("/api/events/summary"),
+  users: () => request<{ users: User[] }>("/api/users"),
+};
