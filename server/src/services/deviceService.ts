@@ -1,0 +1,65 @@
+import type { Device } from "@prisma/client";
+import { prisma } from "../db.js";
+import { env } from "../env.js";
+import { decryptSecret, encryptSecret } from "../lib/crypto.js";
+import { HikvisionClient, HikvisionError } from "../integrations/hikvision/client.js";
+import { getDeviceInfo } from "../integrations/hikvision/hikvisionApi.js";
+
+type DeviceInput = { name: string; location?: string | null; ip: string; port?: number; username: string; password: string; enabled?: boolean };
+
+function toDeviceDto(device: Device) {
+  return {
+    id: device.id, name: device.name, location: device.location, ip: device.ip, port: device.port,
+    username: device.username, enabled: device.enabled, lastSeenAt: device.lastSeenAt,
+    lastSyncAt: device.lastSyncAt, lastError: device.lastError, createdAt: device.createdAt, updatedAt: device.updatedAt,
+  };
+}
+
+export async function listDevices() {
+  return (await prisma.device.findMany({ orderBy: { createdAt: "asc" } })).map(toDeviceDto);
+}
+
+export async function findDevice(id: string) {
+  const device = await prisma.device.findUnique({ where: { id } });
+  return device ? toDeviceDto(device) : null;
+}
+
+export async function createDevice(input: DeviceInput) {
+  const { password, ...data } = input;
+  return toDeviceDto(await prisma.device.create({ data: { ...data, passwordEncrypted: encryptSecret(password, env.APP_SECRET) } }));
+}
+
+export async function updateDevice(id: string, input: Partial<DeviceInput>) {
+  const { password, ...data } = input;
+  return toDeviceDto(await prisma.device.update({
+    where: { id }, data: { ...data, ...(password !== undefined ? { passwordEncrypted: encryptSecret(password, env.APP_SECRET) } : {}) },
+  }));
+}
+
+export async function deleteDevice(id: string) {
+  await prisma.device.delete({ where: { id } });
+}
+
+export async function testConnection(id: string) {
+  const device = await prisma.device.findUnique({ where: { id } });
+  if (!device) return null;
+  let result: { ok: true; model?: string; deviceName?: string } | { ok: false; error: string };
+  try {
+    const client = new HikvisionClient({
+      host: device.ip, port: device.port, username: device.username,
+      password: decryptSecret(device.passwordEncrypted, env.APP_SECRET),
+    });
+    result = { ok: true, ...await getDeviceInfo(client) };
+  } catch (error) {
+    const messages = {
+      TIMEOUT: "Device request timed out", NETWORK: "Device request failed",
+      HTTP: "Device returned an HTTP error", AUTH: "Device authentication failed", RESPONSE: "Invalid device information",
+    } as const;
+    result = { ok: false, error: error instanceof HikvisionError ? messages[error.code] : "Device connection failed" };
+  }
+  await prisma.device.update({
+    where: { id },
+    data: result.ok ? { lastSeenAt: new Date(), lastError: null } : { lastError: result.error },
+  });
+  return result;
+}

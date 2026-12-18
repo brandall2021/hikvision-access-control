@@ -1,0 +1,125 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { decryptSecret } from "../lib/crypto.js";
+import { env } from "../env.js";
+
+const id = "00000000-0000-4000-8000-000000000001";
+const state = vi.hoisted(() => ({ rows: [] as any[], role: "ADMIN", failure: false, dbFailure: false }));
+vi.mock("../db.js", () => ({ prisma: {
+  user: { findUnique: async () => ({ id, name: "User", username: "user", role: state.role, active: true, createdAt: new Date(), updatedAt: new Date() }) },
+  device: {
+    findMany: async () => state.rows,
+    findUnique: async ({ where }: any) => state.rows.find((d) => d.id === where.id) ?? null,
+    create: async ({ data }: any) => {
+      if (state.dbFailure) throw new Error("passwordEncrypted: sensitive database input");
+      const row = { id, location: null, port: 80, enabled: true, lastSeenAt: null, lastSyncAt: null, lastError: null, createdAt: new Date(), updatedAt: new Date(), ...data };
+      state.rows.push(row); return row;
+    },
+    update: async ({ where, data }: any) => {
+      const index = state.rows.findIndex((d) => d.id === where.id);
+      if (index < 0) throw Object.assign(new Error("missing"), { code: "P2025" });
+      return state.rows[index] = { ...state.rows[index], ...data };
+    },
+    delete: async ({ where }: any) => {
+      const index = state.rows.findIndex((d) => d.id === where.id);
+      if (index < 0) throw Object.assign(new Error("missing"), { code: "P2025" });
+      return state.rows.splice(index, 1)[0];
+    },
+  },
+} }));
+import { buildApp } from "../app.js";
+
+const payload = { name: "Door", ip: "192.0.2.10", username: "admin", password: "terminal-secret" };
+beforeEach(() => {
+  state.rows = []; state.role = "ADMIN"; state.failure = false; state.dbFailure = false;
+  vi.stubGlobal("fetch", vi.fn(async (_url: string, options: RequestInit) => {
+    if (state.failure) throw new Error("terminal-secret");
+    if (!(options.headers as Record<string, string>).Authorization) {
+      return new Response("", { status: 401, headers: { "www-authenticate": 'Digest realm="local", nonce="nonce", qop="auth"' } });
+    }
+    return new Response('{"DeviceInfo":{"model":"K1","deviceName":"Gate"}}');
+  }));
+});
+afterEach(() => vi.unstubAllGlobals());
+async function setup() {
+  const app = await buildApp();
+  const token = app.jwt.sign({ id, sub: id, username: "user", role: "ADMIN", exp: Math.floor(Date.now() / 1000) + 3600 });
+  return { app, headers: { cookie: `session=${token}` } };
+}
+
+describe("devices", () => {
+  it("encrypts credentials on creation and never returns them on create, list, or update", async () => {
+    const { app, headers } = await setup();
+    const created = await app.inject({ method: "POST", url: "/api/devices", headers, payload });
+    expect(created.statusCode).toBe(201);
+    expect(decryptSecret(state.rows[0].passwordEncrypted, env.APP_SECRET)).toBe(payload.password);
+    expect(created.body).not.toContain("password");
+    const list = await app.inject({ method: "GET", url: "/api/devices", headers });
+    expect(list.json().devices).toHaveLength(1);
+    expect(list.body).not.toContain("password");
+    const updated = await app.inject({ method: "PATCH", url: `/api/devices/${id}`, headers, payload: { password: "new-terminal-secret", name: "New" } });
+    expect(updated.statusCode).toBe(200);
+    expect(updated.body).not.toContain("password");
+    expect(decryptSecret(state.rows[0].passwordEncrypted, env.APP_SECRET)).toBe("new-terminal-secret");
+    await app.close();
+  });
+
+  it("enforces viewer read-only and operator connection-test-only permissions", async () => {
+    const { app, headers } = await setup();
+    await app.inject({ method: "POST", url: "/api/devices", headers, payload });
+    for (const role of ["VIEWER", "OPERATOR"]) {
+      state.role = role;
+      expect((await app.inject({ method: "GET", url: "/api/devices", headers })).statusCode).toBe(200);
+      for (const [method, url] of [["POST", "/api/devices"], ["PATCH", `/api/devices/${id}`], ["DELETE", `/api/devices/${id}`]] as const) {
+        expect((await app.inject({ method, url, headers, payload: method === "DELETE" ? undefined : payload })).statusCode).toBe(403);
+      }
+      expect((await app.inject({ method: "POST", url: `/api/devices/${id}/test-connection`, headers })).statusCode).toBe(role === "VIEWER" ? 403 : 200);
+    }
+    await app.close();
+  });
+
+  it("persists success and safe failures, and deletes devices", async () => {
+    const { app, headers } = await setup();
+    await app.inject({ method: "POST", url: "/api/devices", headers, payload });
+    const result = await app.inject({ method: "POST", url: `/api/devices/${id}/test-connection`, headers });
+    expect(result.json()).toEqual({ ok: true, model: "K1", deviceName: "Gate" });
+    expect(state.rows[0].lastSeenAt).toBeInstanceOf(Date);
+    expect(state.rows[0].lastError).toBeNull();
+    state.failure = true;
+    const failed = await app.inject({ method: "POST", url: `/api/devices/${id}/test-connection`, headers });
+    expect(failed.json().ok).toBe(false);
+    expect(failed.body).not.toContain("terminal-secret");
+    expect(state.rows[0].lastError).not.toContain("terminal-secret");
+    expect((await app.inject({ method: "DELETE", url: `/api/devices/${id}`, headers })).statusCode).toBe(200);
+    expect((await app.inject({ method: "POST", url: `/api/devices/${id}/test-connection`, headers })).statusCode).toBe(404);
+    await app.close();
+  });
+
+  it("requires authentication, validates inputs, and returns safe detail and missing-record responses", async () => {
+    const { app, headers } = await setup();
+    expect((await app.inject({ method: "GET", url: "/api/devices" })).statusCode).toBe(401);
+    expect((await app.inject({ method: "POST", url: "/api/devices", headers, payload: { ...payload, ip: "example.com" } })).statusCode).toBe(400);
+    expect((await app.inject({ method: "POST", url: "/api/devices", headers, payload: { ...payload, port: 65536 } })).statusCode).toBe(400);
+    await app.inject({ method: "POST", url: "/api/devices", headers, payload });
+    const originalSecret = state.rows[0].passwordEncrypted;
+    const detail = await app.inject({ method: "GET", url: `/api/devices/${id}`, headers });
+    expect(detail.statusCode).toBe(200);
+    expect(detail.body).not.toContain("password");
+    expect((await app.inject({ method: "PATCH", url: `/api/devices/${id}`, headers, payload: { name: "New" } })).statusCode).toBe(200);
+    expect(state.rows[0].passwordEncrypted).toBe(originalSecret);
+    await app.inject({ method: "DELETE", url: `/api/devices/${id}`, headers });
+    expect((await app.inject({ method: "GET", url: `/api/devices/${id}`, headers })).statusCode).toBe(404);
+    expect((await app.inject({ method: "PATCH", url: `/api/devices/${id}`, headers, payload: { name: "New" } })).statusCode).toBe(404);
+    expect((await app.inject({ method: "DELETE", url: `/api/devices/${id}`, headers })).statusCode).toBe(404);
+    await app.close();
+  });
+
+  it("does not expose sensitive database errors in device responses", async () => {
+    const { app, headers } = await setup();
+    state.dbFailure = true;
+    const response = await app.inject({ method: "POST", url: "/api/devices", headers, payload });
+    expect(response.statusCode).toBe(500);
+    expect(response.body).not.toContain("passwordEncrypted");
+    expect(response.body).not.toContain("sensitive database input");
+    await app.close();
+  });
+});
