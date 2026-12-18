@@ -1,12 +1,14 @@
 // @vitest-environment jsdom
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import "@testing-library/jest-dom/vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter } from "react-router-dom";
 import { App } from "./App";
+import { installBrowserAuth, removeBrowserAuth } from "./test/browserAuth";
 
-afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
+beforeEach(installBrowserAuth);
+afterEach(() => { cleanup(); removeBrowserAuth(); });
 
 const user = { id: "user-1", name: "Ana", username: "ana", role: "ADMIN", active: true };
 const device = { id: "device-1", name: "Entrada", location: null, ip: "192.168.1.10", port: 80, protocol: "HTTP", enabled: true, lastSeenAt: null, lastSyncAt: null, lastError: null, createdAt: "", updatedAt: "" };
