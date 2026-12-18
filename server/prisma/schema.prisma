@@ -1,0 +1,183 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum Role {
+  ADMIN
+  OPERATOR
+  VIEWER
+}
+
+enum SyncStatus {
+  PENDING
+  SYNCED
+  ERROR
+}
+
+enum AccessEventResult {
+  GRANTED
+  DENIED
+  ALARM
+  UNKNOWN
+}
+
+model User {
+  id           String   @id @default(uuid()) @db.Uuid
+  name         String
+  username     String   @unique
+  passwordHash String
+  role         Role
+  active       Boolean  @default(true)
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  auditLogs AuditLog[]
+}
+
+model Device {
+  id                String    @id @default(uuid()) @db.Uuid
+  name              String
+  location          String?
+  ip                String
+  port              Int       @default(80)
+  username          String
+  passwordEncrypted String
+  enabled           Boolean   @default(true)
+  lastSeenAt        DateTime?
+  lastSyncAt        DateTime?
+  lastError         String?
+  createdAt         DateTime  @default(now())
+  updatedAt         DateTime  @updatedAt
+
+  accessRules       AccessRule[]
+  personDeviceSyncs PersonDeviceSync[]
+  accessEvents      AccessEvent[]
+}
+
+model Person {
+  id         String   @id @default(uuid()) @db.Uuid
+  employeeNo String   @unique
+  firstName  String
+  lastName   String
+  document   String?
+  active     Boolean  @default(true)
+  notes      String?
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  cards             Card[]
+  accessRules       AccessRule[]
+  personDeviceSyncs PersonDeviceSync[]
+  accessEvents      AccessEvent[]
+}
+
+model Card {
+  id               String   @id @default(uuid()) @db.Uuid
+  personId         String   @db.Uuid
+  cardNo           String
+  cardNoNormalized String   @unique
+  type             String   @default("mifare")
+  active           Boolean  @default(true)
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+
+  person Person @relation(fields: [personId], references: [id], onDelete: Cascade)
+
+  @@index([personId])
+}
+
+model AccessSchedule {
+  id          String  @id @default(uuid()) @db.Uuid
+  name        String  @unique
+  description String?
+
+  windows     AccessScheduleWindow[]
+  accessRules AccessRule[]
+}
+
+model AccessScheduleWindow {
+  id         String @id @default(uuid()) @db.Uuid
+  scheduleId String @db.Uuid
+  dayOfWeek  Int
+  startTime  String
+  endTime    String
+
+  schedule AccessSchedule @relation(fields: [scheduleId], references: [id], onDelete: Cascade)
+
+  @@index([scheduleId])
+}
+
+model AccessRule {
+  id         String  @id @default(uuid()) @db.Uuid
+  personId   String  @db.Uuid
+  deviceId   String  @db.Uuid
+  scheduleId String  @db.Uuid
+  enabled    Boolean @default(true)
+
+  person   Person         @relation(fields: [personId], references: [id], onDelete: Cascade)
+  device   Device         @relation(fields: [deviceId], references: [id], onDelete: Cascade)
+  schedule AccessSchedule @relation(fields: [scheduleId], references: [id], onDelete: Restrict)
+
+  @@unique([personId, deviceId])
+  @@index([deviceId])
+  @@index([scheduleId])
+}
+
+model PersonDeviceSync {
+  id          String     @id @default(uuid()) @db.Uuid
+  personId    String     @db.Uuid
+  deviceId    String     @db.Uuid
+  status      SyncStatus
+  lastSyncAt  DateTime?
+  lastError   String?
+  payloadHash String?
+
+  person Person @relation(fields: [personId], references: [id], onDelete: Cascade)
+  device Device @relation(fields: [deviceId], references: [id], onDelete: Cascade)
+
+  @@unique([personId, deviceId])
+  @@index([deviceId, status])
+}
+
+model AccessEvent {
+  id         String            @id @default(uuid()) @db.Uuid
+  deviceId   String            @db.Uuid
+  personId   String?           @db.Uuid
+  cardNo     String?
+  eventTime  DateTime
+  eventType  String
+  eventCode  String?
+  door       String?
+  verifyMode String?
+  result     AccessEventResult
+  rawPayload Json
+  dedupeKey  String            @unique
+  createdAt  DateTime          @default(now())
+
+  device Device  @relation(fields: [deviceId], references: [id], onDelete: Cascade)
+  person Person? @relation(fields: [personId], references: [id], onDelete: SetNull)
+
+  @@index([eventTime])
+  @@index([deviceId, eventTime])
+  @@index([personId, eventTime])
+}
+
+model AuditLog {
+  id          String   @id @default(uuid()) @db.Uuid
+  actorUserId String?  @db.Uuid
+  action      String
+  entity      String
+  entityId    String?
+  detail      Json
+  createdAt   DateTime @default(now())
+
+  actorUser User? @relation(fields: [actorUserId], references: [id], onDelete: SetNull)
+
+  @@index([entity, entityId])
+  @@index([createdAt])
+}
