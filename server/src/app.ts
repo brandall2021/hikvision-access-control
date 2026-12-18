@@ -15,5 +15,10 @@ export async function buildApp() {
   await app.register(authRoutes);
   await app.register(userRoutes);
 
+  // Temporary placeholder: replace this route when Task 4 implements persons.
+  app.get("/api/persons", { preHandler: app.requireAuth }, async (_request, reply) => {
+    return reply.code(501).send({ error: "Not implemented" });
+  });
+
   return app;
 }

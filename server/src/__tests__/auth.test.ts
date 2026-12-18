@@ -1,6 +1,4 @@
 import { describe, it, expect, beforeEach, vi } from "vitest";
-import Fastify from "fastify";
-import { authPlugin } from "../auth/authPlugin.js";
 import { hashPassword } from "../lib/password.js";
 
 // In-memory mock for prisma. No real DB.
@@ -94,22 +92,6 @@ vi.mock("../db.js", () => {
 async function getBuildApp() {
   const mod = await import("../app.js");
   return mod.buildApp;
-}
-
-// Route-only placeholder: Task 4 owns the real /api/persons route.
-function buildPersonsAuthTestApp() {
-  const app = Fastify({ logger: false });
-  app.register(authPlugin);
-  app.get(
-    "/api/persons",
-    {
-      preHandler: async (request, reply) => {
-        await app.requireAuth(request, reply);
-      },
-    },
-    async () => ({ persons: [] }),
-  );
-  return app;
 }
 
 async function seedAdmin(): Promise<UserRow> {
@@ -215,9 +197,25 @@ describe("auth", () => {
   });
 
   it("unauthenticated GET /api/persons gets 401", async () => {
-    const app = buildPersonsAuthTestApp();
+    const buildApp = await getBuildApp();
+    const app = await buildApp();
     const res = await app.inject({ method: "GET", url: "/api/persons" });
     expect(res.statusCode).toBe(401);
+    await app.close();
+  });
+
+  it("authenticated GET /api/persons returns 501 until implemented", async () => {
+    await seedAdmin();
+    const buildApp = await getBuildApp();
+    const app = await buildApp();
+    const loginRes = await login(app, "admin", "admin123");
+    expect(loginRes.statusCode).toBe(200);
+    const res = await app.inject({
+      method: "GET",
+      url: "/api/persons",
+      headers: { cookie: cookieFrom(loginRes) },
+    });
+    expect(res.statusCode).toBe(501);
     await app.close();
   });
 
