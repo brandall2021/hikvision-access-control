@@ -319,6 +319,26 @@ describe("auth", () => {
     await app.close();
   });
 
+  it("clears the cookie on unauthenticated and expired-session logout", async () => {
+    const admin = await seedAdmin();
+    const buildApp = await getBuildApp();
+    const app = await buildApp();
+    const token = app.jwt.sign({ id: admin.id, sub: admin.id, username: admin.username, role: admin.role, exp: Math.floor(Date.now() / 1000) - 60 });
+    for (const headers of [{}, { cookie: `session=${token}` }]) {
+      const logout = await app.inject({ method: "POST", url: "/api/auth/logout", headers });
+      expect(logout.statusCode).toBe(200);
+      expect(logout.json()).toEqual({ ok: true });
+      const cookie = String(logout.headers["set-cookie"]);
+      expect(cookie).toContain("session=;");
+      expect(cookie).toContain("Path=/");
+      expect(cookie).toContain("Max-Age=0");
+      expect(cookie).toContain("HttpOnly");
+      expect(cookie).toContain("SameSite=Lax");
+      expect(cookie).not.toContain("Secure");
+    }
+    await app.close();
+  });
+
   it("maps Prisma P2002 to 409 on user create and update", async () => {
     const admin = await seedAdmin();
     const buildApp = await getBuildApp();
@@ -441,6 +461,14 @@ describe("auth", () => {
       const res = await login(app, "admin", "admin123");
       expect(res.statusCode).toBe(200);
       expect(String(res.headers["set-cookie"])).toContain("Secure");
+      const logout = await app.inject({ method: "POST", url: "/api/auth/logout" });
+      expect(logout.statusCode).toBe(200);
+      const cookie = String(logout.headers["set-cookie"]);
+      expect(cookie).toContain("Secure");
+      expect(cookie).toContain("SameSite=Lax");
+      expect(cookie).toContain("HttpOnly");
+      expect(cookie).toContain("Path=/");
+      expect(cookie).toContain("Max-Age=0");
       await app.close();
     } finally {
       if (previousNodeEnv === undefined) delete process.env.NODE_ENV;

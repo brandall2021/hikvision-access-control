@@ -5,6 +5,12 @@ import { authenticate } from "../services/userService.js";
 
 const sessionTtlSeconds = 8 * 60 * 60;
 const sessionCookieSecure = env.NODE_ENV === "production";
+const sessionCookieOptions = {
+  httpOnly: true,
+  sameSite: "lax" as const,
+  path: "/",
+  secure: sessionCookieSecure,
+};
 
 const LoginBody = z.object({
   username: z.string().min(1),
@@ -31,10 +37,7 @@ export async function authRoutes(app: FastifyInstance) {
       { expiresIn: sessionTtlSeconds },
     );
     reply.setCookie("session", token, {
-      httpOnly: true,
-      sameSite: "lax",
-      path: "/",
-      secure: sessionCookieSecure,
+      ...sessionCookieOptions,
       maxAge: sessionTtlSeconds,
     });
     return reply.send({ user });
@@ -42,9 +45,8 @@ export async function authRoutes(app: FastifyInstance) {
 
   app.post(
     "/api/auth/logout",
-    { preHandler: app.requireAuth },
     async (_request, reply) => {
-      reply.clearCookie("session", { path: "/" });
+      reply.clearCookie("session", sessionCookieOptions);
       return reply.send({ ok: true });
     },
   );

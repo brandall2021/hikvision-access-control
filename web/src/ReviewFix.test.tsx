@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import "@testing-library/jest-dom/vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter } from "react-router-dom";
@@ -73,9 +73,51 @@ describe("regresiones de revisión", () => {
     await screen.findByRole("heading", { name: "Resumen" });
     fireEvent.click(screen.getByRole("button", { name: "Cerrar sesión" }));
     await screen.findByRole("heading", { name: "Iniciar sesión" });
+    expect(await screen.findByRole("alert")).toHaveTextContent(/no se confirmó.*sesión.*puede seguir activa/i);
+    expect(screen.queryByRole("navigation", { name: "Navegación principal" })).not.toBeInTheDocument();
     fill("Usuario", "ana"); fill("Contraseña", "secreto");
     fireEvent.click(screen.getByRole("button", { name: "Entrar" }));
     expect(await screen.findByRole("heading", { name: "Resumen" })).toBeInTheDocument();
+  });
+  it("espera la respuesta tardía de logout antes de enviar un nuevo login", async () => {
+    let finishLogout!: (result: Response) => void;
+    const pending = new Promise<Response>(resolve => { finishLogout = resolve; });
+    const order: string[] = [];
+    setup("/", url => {
+      if (url === "/api/auth/logout") { order.push("logout solicitado"); return pending.then(result => { order.push("logout resuelto"); return result; }); }
+      if (url === "/api/auth/login") { order.push("login solicitado"); return response({ user }); }
+    });
+    await screen.findByRole("heading", { name: "Resumen" });
+    fireEvent.click(screen.getByRole("button", { name: "Cerrar sesión" }));
+    await screen.findByRole("heading", { name: "Iniciar sesión" });
+    fill("Usuario", "ana"); fill("Contraseña", "secreto");
+    fireEvent.click(screen.getByRole("button", { name: "Entrar" }));
+    await act(async () => { await Promise.resolve(); });
+    expect(screen.getByRole("heading", { name: "Iniciar sesión" })).toBeInTheDocument();
+    expect(order).toEqual(["logout solicitado"]);
+    await act(async () => { finishLogout(response({ ok: true })); });
+    expect(await screen.findByRole("heading", { name: "Resumen" })).toBeInTheDocument();
+    expect(order).toEqual(["logout solicitado", "logout resuelto", "login solicitado"]);
+  });
+  it("no oculta el fallo si se intenta ingresar mientras logout está pendiente", async () => {
+    let failLogout!: (error: Error) => void;
+    const pending = new Promise<Response>((_, reject) => { failLogout = reject; });
+    let loginCalls = 0;
+    setup("/", url => {
+      if (url === "/api/auth/logout") return pending;
+      if (url === "/api/auth/login") { loginCalls++; return response({ user }); }
+    });
+    await screen.findByRole("heading", { name: "Resumen" });
+    fireEvent.click(screen.getByRole("button", { name: "Cerrar sesión" }));
+    await screen.findByRole("heading", { name: "Iniciar sesión" });
+    fill("Usuario", "ana"); fill("Contraseña", "secreto");
+    fireEvent.click(screen.getByRole("button", { name: "Entrar" }));
+    await act(async () => { failLogout(new Error("Offline")); });
+    expect(await screen.findByRole("alert")).toHaveTextContent(/no se confirmó.*sesión.*puede seguir activa/i);
+    expect(loginCalls).toBe(0);
+    fireEvent.click(screen.getByRole("button", { name: "Entrar" }));
+    expect(await screen.findByRole("heading", { name: "Resumen" })).toBeInTheDocument();
+    expect(loginCalls).toBe(1);
   });
   it("prioriza error entre terminales y no inventa estado si no hay registros", async () => {
     const { state } = setup("/persons");
