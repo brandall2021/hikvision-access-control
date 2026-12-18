@@ -94,14 +94,21 @@ migrations, build and start the server:
 
 ```sh
 cd web
-npm ci
+npm ci --include=dev
 npm run build
 cd ../server
-npm ci
+npm ci --include=dev
 npx prisma migrate deploy
 npm run build
+npm prune --omit=dev
 npm start
 ```
+
+The build stage explicitly includes dev dependencies even when
+`NODE_ENV=production`, because Vite, TypeScript and the Prisma CLI are needed
+to build and migrate. Prune dev dependencies after migration and build, or
+deploy the built artifacts and production dependencies in a separate runtime
+stage. Repeat migrations with the build/migration tooling on each release.
 
 Before migrating or starting, provide production environment variables,
 including `NODE_ENV=production`, a production `DATABASE_URL`, strong unique

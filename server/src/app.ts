@@ -1,5 +1,7 @@
 import Fastify from "fastify";
-import fastifyStatic from "@fastify/static";
+import send from "@fastify/send";
+import { realpath } from "node:fs/promises";
+import { isAbsolute, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { env } from "./env.js";
 import { authPlugin } from "./auth/authPlugin.js";
@@ -31,30 +33,45 @@ export async function buildApp(options: { staticRoot?: string } = {}) {
   await app.register(eventRoutes);
 
   if (env.NODE_ENV === "production") {
-    await app.register(fastifyStatic, {
-      root: options.staticRoot ?? fileURLToPath(new URL("../../web/dist/", import.meta.url)),
-      dotfiles: "ignore",
-      allowedPath: (pathName) => {
-        const segments = pathName.split(/[\\/]/).filter(Boolean);
-        return segments[0] !== "api" && segments.every((segment) => !segment.startsWith("."));
-      },
-    });
-    app.setNotFoundHandler((request, reply) => {
+    const root = options.staticRoot ?? fileURLToPath(new URL("../../web/dist/", import.meta.url));
+    app.setNotFoundHandler(async (request, reply) => {
+      const encodedPath = request.url.split("?")[0];
       let path: string;
       try {
-        path = decodeURIComponent(request.url.split("?")[0]);
+        path = decodeURIComponent(encodedPath);
       } catch {
         return reply.code(404).send({ error: "Not Found" });
       }
-      const segments = path.split(/[\\/]/).filter(Boolean);
+      const segments = path.split("/").filter(Boolean);
       if (
-        request.method !== "GET" ||
-        segments[0] === "api" ||
-        segments.some((segment) => segment.includes("."))
+        !["GET", "HEAD"].includes(request.method) ||
+        /%2f|%5c/i.test(encodedPath) || path.includes("\\") || path.includes("//") ||
+        segments[0]?.toLowerCase() === "api" ||
+        segments.some((segment) => segment.startsWith(".") || /[. ]$|:/.test(segment))
       ) {
         return reply.code(404).send({ error: "Not Found" });
       }
-      return reply.sendFile("index.html");
+      const sendOptions = {
+        root, dotfiles: "ignore" as const, index: false as const,
+        onFile: async (file: string) => {
+          const [realRoot, realFile] = await Promise.all([realpath(root), realpath(file)]);
+          const fromRoot = relative(realRoot, realFile);
+          if (fromRoot === ".." || fromRoot.startsWith(`..${sep}`) || isAbsolute(fromRoot)) {
+            throw new Error("File outside static root");
+          }
+        },
+      };
+      try {
+        let result = await send(request.raw, path === "/" ? "/index.html" : encodedPath, sendOptions);
+        if (result.statusCode === 404 && request.method === "GET" &&
+            segments.every((segment) => !segment.includes("."))) {
+          result.stream.destroy();
+          result = await send(request.raw, "/index.html", sendOptions);
+        }
+        return reply.code(result.statusCode).headers(result.headers).send(result.stream);
+      } catch {
+        return reply.code(404).send({ error: "Not Found" });
+      }
     });
   }
 
