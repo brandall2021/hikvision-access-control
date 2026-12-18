@@ -8,7 +8,7 @@ const EnvSchema = z.object({
   NODE_ENV: z.string().default("development"),
   PORT: z.coerce.number().int().positive().default(3001),
   POLL_INTERVAL_MS: z.coerce.number().int().positive().default(60000),
-  ADMIN_INITIAL_PASSWORD: z.string().min(6).default("admin123"),
+  ADMIN_INITIAL_PASSWORD: z.string().min(6).optional(),
 });
 
 export type Env = z.infer<typeof EnvSchema>;

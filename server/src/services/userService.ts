@@ -101,7 +101,14 @@ export async function authenticate(username: string, password: string) {
 export async function seedAdminIfNone(): Promise<void> {
   const existing = await prisma.user.findFirst({ where: { role: "ADMIN" } });
   if (existing) return;
-  const password = env.ADMIN_INITIAL_PASSWORD || "admin123";
+  let password = env.ADMIN_INITIAL_PASSWORD;
+  if (!password) {
+    if (env.NODE_ENV !== "development" && env.NODE_ENV !== "test") {
+      throw new Error("ADMIN_INITIAL_PASSWORD is required when no administrator exists");
+    }
+    password = "admin123";
+    console.warn("[auth] Seeded development-only default admin (admin/admin123). Set ADMIN_INITIAL_PASSWORD to override.");
+  }
   await createUser({
     name: "Administrator",
     username: "admin",
@@ -109,11 +116,7 @@ export async function seedAdminIfNone(): Promise<void> {
     role: "ADMIN",
     active: true,
   });
-  if (!process.env.ADMIN_INITIAL_PASSWORD) {
-    console.warn(
-      "[auth] Seeded default admin user (admin/admin123). Set ADMIN_INITIAL_PASSWORD to override.",
-    );
-  } else {
+  if (env.ADMIN_INITIAL_PASSWORD) {
     console.warn("[auth] Seeded initial admin user 'admin' from ADMIN_INITIAL_PASSWORD.");
   }
 }

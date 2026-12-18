@@ -1,0 +1,161 @@
+# Hikvision access control
+
+Web application for maintaining people, card numbers, desired access rules,
+devices, and event history. **Terminal access synchronization is blocked**:
+the production adapter fails closed for all provision, access-change and revoke
+operations. Do not rely on this application to grant or remove physical access.
+No target hardware has been verified.
+
+## Current behavior
+
+| Change in the web app | Stored as desired state | Applied to a terminal |
+| --- | --- | --- |
+| Add/edit a person, card or access rule | Yes | **No** |
+| Remove a card or access rule | Yes | **No**; existing device access may remain |
+| Person/device sync button | Disabled | **No**; writes and revokes are blocked |
+
+The sync API can report an attempted sync, but its device operations fail
+closed. Sync buttons do not make provisioning or revocation safe or active. Manage
+physical access independently until a separately implemented, verified adapter
+is approved. Card numbers are entered manually; check their format against the
+actual reader before using them. The intended scope is card-only.
+
+Enabled devices are polled for events, but the ISAPI event query, response
+semantics, timezone and mapping are provisional and unverified. Event results
+remain `UNKNOWN` until device-specific evidence supports classification.
+Alert/event history is available in the app; **no notifications are sent**.
+
+## Prerequisites
+
+- Node.js **20.19.0 or newer for the server**; the web package requires Node
+  20 or newer. Use Node 20.19+ for both.
+- PostgreSQL 16, or Docker and Docker Compose for the development database.
+- HTTPS in production: session cookies have the `Secure` attribute. Use a
+  reverse proxy with a trusted certificate, even on a LAN.
+- Access to an isolated LAN for any eventual device testing. Digest ISAPI
+  support and endpoint behavior must be verified with the actual firmware.
+
+The current server dependency audit reports critical `fast-jwt` and high `zod`
+advisories. Assess and remediate them before deployment; the network
+restrictions below do not eliminate application vulnerabilities.
+
+## Development setup
+
+Run from the project root. Commands use a POSIX shell; on Windows, copy
+`.env.example` to `server/.env` using PowerShell's `Copy-Item` instead of `cp`.
+
+```sh
+docker compose up -d
+cp .env.example server/.env
+```
+
+Edit `server/.env`: set `DATABASE_URL` for your database and set independent,
+strong, random `APP_SECRET` and `JWT_SECRET`, plus a strong, unique
+`ADMIN_INITIAL_PASSWORD`. For example, run the following command separately
+for each secret and store the results securely:
+
+```sh
+node -e "console.log(require('node:crypto').randomBytes(32).toString('hex'))"
+```
+
+The example Compose credentials are **development-only**. Never commit `.env`
+or use its placeholder values in production. When no administrator exists,
+the server creates user `admin` with `ADMIN_INITIAL_PASSWORD` before listening.
+In development/test only, omitting it uses the insecure `admin123` fallback and
+prints a warning. In production (and other environments), an absent password
+with no existing admin aborts startup; an existing admin needs no initial
+password. Change or remove any previously seeded weak password.
+
+Install dependencies and apply development migrations:
+
+```sh
+cd server
+npm ci
+npx prisma migrate dev
+npm run dev
+```
+
+In another terminal:
+
+```sh
+cd web
+npm ci
+npm run dev
+```
+
+Open the URL printed by Vite; `/api` is proxied to the server on port 3001.
+Run the two processes from their respective directories so the server loads
+`server/.env`.
+
+## Production deployment
+
+Build the web app, install server dependencies including the Prisma CLI, apply
+migrations, build and start the server:
+
+```sh
+cd web
+npm ci
+npm run build
+cd ../server
+npm ci
+npx prisma migrate deploy
+npm run build
+npm start
+```
+
+Before migrating or starting, provide production environment variables,
+including `NODE_ENV=production`, a production `DATABASE_URL`, strong unique
+`APP_SECRET` and `JWT_SECRET`, and `ADMIN_INITIAL_PASSWORD` when bootstrapping
+the first admin. Supply these through the environment or a protected
+`server/.env`. Store and restrict secrets separately; losing `APP_SECRET` can
+make stored device credentials unreadable. Rotate any exposed credentials.
+
+Keep the built `web/dist` beside `server`: in production Fastify serves only
+that directory and the SPA entry point, and `/api/*` remains the API. Place a
+properly configured HTTPS reverse proxy in front, restrict proxy and server
+access to authorized LAN hosts, and firewall the database and backend; the
+server itself listens on `0.0.0.0`. Do not expose it to the public internet.
+Secure device communications and isolate the terminal network as appropriate.
+Synchronize server and terminal clocks and verify timezone settings.
+
+Back up PostgreSQL regularly, test restores, and separately protect and back
+up required secrets. Plan for terminal configuration backup and recovery too;
+a database backup is not a backup of the terminal's physical access state.
+
+## Roles
+
+- **ADMIN**: manages users and devices, plus operational data.
+- **OPERATOR**: manages people, cards, schedules and desired access, tests
+  connections and may initiate sync attempts through the API (the UI buttons
+  are disabled and device writes remain blocked).
+- **VIEWER**: read-only access to operational data and event history.
+
+## Real-device integration checklist — NOT COMPLETED
+
+No DS-K1T321MFWX, credentials, device address or hardware was available for
+this checklist. The following is a controlled future verification plan, not a
+claim of compatibility. Do not bypass the current write block to run it.
+
+1. Obtain authorization and use a **non-production test device**, a sacrificial
+   test person and card, and an isolated LAN. Record the exact model, firmware,
+   configuration, test date and operator.
+2. Confirm connection and the device-info read endpoint and HTTP Digest
+   challenge/response behavior. Capture sanitized request/response evidence;
+   never include credentials, tokens or unredacted personal data.
+3. Establish the actual card number representation from the reader and event
+   records. Confirm leading zeros and normalization; do not guess formats.
+4. Verify the read-only event query, pagination, returned fields, event codes,
+   timestamps, timezone and clock synchronization. Compare a known test event
+   with event history; leave classification `UNKNOWN` until proven.
+5. **Before any write**, establish and review an ownership and foreign-record
+   collision procedure (never overwrite or delete records not owned by the
+   application), a device backup and tested rollback, one isolated door,
+   an authorized operator, and an emergency recovery plan. Ensure no one is
+   dependent on that door for access or egress.
+6. Only after those safeguards are approved and a separate, evidence-based
+   adapter implementation is available: test a sacrificial grant, schedule
+   and revoke, including failure/retry and rollback. Independently confirm
+   access granted and then denied on the isolated terminal.
+7. Verify resulting events, card matching and reported sync states against
+   observed device state. Record evidence, limitations and firmware-specific
+   results before claiming any support.
