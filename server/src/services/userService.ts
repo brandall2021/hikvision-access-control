@@ -1,0 +1,114 @@
+import { prisma } from "../db.js";
+import { hashPassword, verifyPassword } from "../lib/password.js";
+import { env } from "../env.js";
+
+export type Role = "ADMIN" | "OPERATOR" | "VIEWER";
+
+export type SafeUser = {
+  id: string;
+  name: string;
+  username: string;
+  role: Role;
+  active: boolean;
+  createdAt: Date;
+  updatedAt: Date;
+};
+
+export function toSafeUser(user: any): SafeUser {
+  return {
+    id: user.id,
+    name: user.name,
+    username: user.username,
+    role: user.role,
+    active: user.active,
+    createdAt: user.createdAt,
+    updatedAt: user.updatedAt,
+  };
+}
+
+export async function findByUsername(username: string) {
+  return prisma.user.findUnique({ where: { username } });
+}
+
+export async function findById(id: string) {
+  return prisma.user.findUnique({ where: { id } });
+}
+
+export async function listUsers(): Promise<SafeUser[]> {
+  const users = await prisma.user.findMany({ orderBy: { createdAt: "asc" } });
+  return users.map(toSafeUser);
+}
+
+export async function createUser(input: {
+  name: string;
+  username: string;
+  password: string;
+  role: Role;
+  active?: boolean;
+}): Promise<SafeUser> {
+  const passwordHash = await hashPassword(input.password);
+  const user = await prisma.user.create({
+    data: {
+      name: input.name,
+      username: input.username,
+      passwordHash,
+      role: input.role,
+      active: input.active ?? true,
+    },
+  });
+  return toSafeUser(user);
+}
+
+export async function updateUser(
+  id: string,
+  input: {
+    name?: string;
+    username?: string;
+    password?: string;
+    role?: Role;
+    active?: boolean;
+  },
+): Promise<SafeUser> {
+  const data: any = {};
+  if (input.name !== undefined) data.name = input.name;
+  if (input.username !== undefined) data.username = input.username;
+  if (input.role !== undefined) data.role = input.role;
+  if (input.active !== undefined) data.active = input.active;
+  if (input.password !== undefined) {
+    data.passwordHash = await hashPassword(input.password);
+  }
+  const user = await prisma.user.update({ where: { id }, data });
+  return toSafeUser(user);
+}
+
+export async function deleteUser(id: string): Promise<void> {
+  await prisma.user.delete({ where: { id } });
+}
+
+export async function authenticate(username: string, password: string) {
+  const user = await findByUsername(username);
+  if (!user || !user.active) return null;
+  const ok = await verifyPassword(password, user.passwordHash);
+  if (!ok) return null;
+  return toSafeUser(user);
+}
+
+export async function seedAdminIfNone(): Promise<void> {
+  const existing = await prisma.user.findFirst({ where: { role: "ADMIN" } });
+  if (existing) return;
+  const password = env.ADMIN_INITIAL_PASSWORD || "admin123";
+  await createUser({
+    name: "Administrator",
+    username: "admin",
+    password,
+    role: "ADMIN",
+    active: true,
+  });
+  if (!process.env.ADMIN_INITIAL_PASSWORD) {
+    console.warn(
+      "[auth] Seeded default admin user (admin/admin123). Set ADMIN_INITIAL_PASSWORD to override.",
+    );
+  } else {
+    console.warn("[auth] Seeded initial admin user 'admin' from ADMIN_INITIAL_PASSWORD.");
+  }
+}
