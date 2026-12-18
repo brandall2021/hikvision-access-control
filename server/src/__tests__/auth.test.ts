@@ -35,6 +35,7 @@ function resetStore() {
 
 vi.mock("../db.js", () => {
   const prisma = {
+    person: { findMany: async () => [] },
     user: {
       findUnique: async ({ where }: any) => {
         if (where.id) return store.users.find((u) => u.id === where.id) ?? null;
@@ -204,7 +205,7 @@ describe("auth", () => {
     await app.close();
   });
 
-  it("authenticated GET /api/persons returns 501 until implemented", async () => {
+  it("authenticated GET /api/persons returns persons", async () => {
     await seedAdmin();
     const buildApp = await getBuildApp();
     const app = await buildApp();
@@ -215,7 +216,8 @@ describe("auth", () => {
       url: "/api/persons",
       headers: { cookie: cookieFrom(loginRes) },
     });
-    expect(res.statusCode).toBe(501);
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toEqual({ persons: [] });
     await app.close();
   });
 

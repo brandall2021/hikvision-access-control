@@ -3,6 +3,7 @@ import { authPlugin } from "./auth/authPlugin.js";
 import { authRoutes } from "./routes/auth.js";
 import { userRoutes } from "./routes/users.js";
 import { deviceRoutes } from "./routes/devices.js";
+import { personRoutes } from "./routes/persons.js";
 
 export async function buildApp() {
   const app = Fastify({ logger: false });
@@ -16,11 +17,7 @@ export async function buildApp() {
   await app.register(authRoutes);
   await app.register(userRoutes);
   await app.register(deviceRoutes);
-
-  // Temporary placeholder: replace this route when Task 4 implements persons.
-  app.get("/api/persons", { preHandler: app.requireAuth }, async (_request, reply) => {
-    return reply.code(501).send({ error: "Not implemented" });
-  });
+  await app.register(personRoutes);
 
   return app;
 }
