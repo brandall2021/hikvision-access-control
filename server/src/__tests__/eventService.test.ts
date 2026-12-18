@@ -5,6 +5,7 @@ const { db, fetchEvents, clientForDevice } = vi.hoisted(() => ({
     device: { findUnique: vi.fn(), update: vi.fn(), findMany: vi.fn() },
     card: { findUnique: vi.fn() },
     accessEvent: { upsert: vi.fn(), findMany: vi.fn(), count: vi.fn(), groupBy: vi.fn() },
+    eventQuarantine: { upsert: vi.fn() },
   },
   fetchEvents: vi.fn(),
   clientForDevice: vi.fn(),
@@ -22,6 +23,7 @@ beforeEach(() => {
   vi.resetAllMocks();
   db.card.findUnique.mockResolvedValue({ personId: "person-1" });
   db.accessEvent.upsert.mockResolvedValue({});
+  db.eventQuarantine.upsert.mockResolvedValue({});
 });
 
 describe("event ingestion", () => {
@@ -29,22 +31,48 @@ describe("event ingestion", () => {
     await ingestEvents("device-1", [event, { ...event, cardNo: "AA-BB" }]);
     const [first, second] = db.accessEvent.upsert.mock.calls.map(([args]) => args);
     expect(first.where.dedupeKey).toBe(second.where.dedupeKey);
-    expect(first.create).toMatchObject({ cardNo: "AABB", personId: "person-1", result: "GRANTED", rawPayload: event });
+    expect(first.create).toMatchObject({ cardNo: "AABB", personId: "person-1", result: "UNKNOWN", eventType: "5", eventCode: "1", rawPayload: event });
     expect(first.update).toEqual({});
   });
 
-  it("stores unmatched cards and maps only documented code pairs", async () => {
+  it("stores unmatched cards without asserting unverified categories", async () => {
     db.card.findUnique.mockResolvedValue(null);
     await ingestEvents("device-1", [
       { ...event, minor: 3 }, { ...event, major: 1, minor: 1028 }, { ...event, major: 5, minor: 999 },
     ]);
     expect(db.accessEvent.upsert.mock.calls.map(([arg]) => [arg.create.personId, arg.create.result]))
-      .toEqual([[null, "DENIED"], [null, "ALARM"], [null, "UNKNOWN"]]);
+      .toEqual([[null, "UNKNOWN"], [null, "UNKNOWN"], [null, "UNKNOWN"]]);
   });
 
-  it("does not ingest an event without a valid timestamp", async () => {
-    await expect(ingestEvents("device-1", [{ ...event, time: "bad" }])).rejects.toThrow();
-    expect(db.accessEvent.upsert).not.toHaveBeenCalled();
+  it("quarantines invalid timestamps durably and deduplicates repeated malformed records", async () => {
+    const malformed = { ...event, time: "bad" };
+    await ingestEvents("device-1", [malformed, malformed, event]);
+    const [first, second] = db.eventQuarantine.upsert.mock.calls.map(([args]) => args);
+    expect(first.where.dedupeKey).toBe(second.where.dedupeKey);
+    expect(first.create).toMatchObject({ deviceId: "device-1", rawPayload: malformed, error: "Invalid event timestamp" });
+    expect(db.accessEvent.upsert).toHaveBeenCalledTimes(1);
+  });
+
+  it("preserves invalid cards without a card or person match", async () => {
+    const malformed = { ...event, cardNo: " : - " };
+    const short = { ...event, cardNo: "ab", serialNo: 43 };
+    await ingestEvents("device-1", [malformed, short]);
+    expect(db.card.findUnique).not.toHaveBeenCalled();
+    expect(db.accessEvent.upsert.mock.calls[0][0].create).toMatchObject({ cardNo: null, personId: null, result: "UNKNOWN", rawPayload: malformed });
+    expect(db.accessEvent.upsert.mock.calls[1][0].create).toMatchObject({ cardNo: null, personId: null, result: "UNKNOWN", rawPayload: short });
+  });
+
+  it("quarantines malformed non-object events without blocking valid records", async () => {
+    await ingestEvents("device-1", [null, "bad", event]);
+    expect(db.eventQuarantine.upsert).toHaveBeenCalledTimes(2);
+    expect(db.eventQuarantine.upsert.mock.calls[1][0].create.rawPayload).toBe("bad");
+    expect(db.accessEvent.upsert).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not collapse distinct invalid card values in otherwise identical events", async () => {
+    await ingestEvents("device-1", [{ ...event, serialNo: null, cardNo: " : " }, { ...event, serialNo: null, cardNo: " - " }]);
+    const [first, second] = db.accessEvent.upsert.mock.calls.map(([args]) => args);
+    expect(first.where.dedupeKey).not.toBe(second.where.dedupeKey);
   });
 });
 
@@ -52,10 +80,10 @@ describe("event queries", () => {
   it("uses all requested filters and pagination against stored events", async () => {
     db.accessEvent.findMany.mockResolvedValue([{ id: "e" }]);
     db.accessEvent.count.mockResolvedValue(1);
-    const filters = { from: new Date(time), to: new Date("2026-12-19T00:00:00Z"), deviceId: "d", personId: "p", result: "DENIED" as const, q: "abc", page: 2, pageSize: 10 };
+    const filters = { from: new Date(time), to: new Date("2026-12-19T00:00:00Z"), deviceId: "d", personId: "p", result: "UNKNOWN" as const, q: "abc", page: 2, pageSize: 10 };
     expect(await listEvents(filters)).toMatchObject({ events: [{ id: "e" }], total: 1, page: 2, pageSize: 10 });
     const args = db.accessEvent.findMany.mock.calls[0][0];
-    expect(args.where).toMatchObject({ deviceId: "d", personId: "p", result: "DENIED", eventTime: { gte: filters.from, lte: filters.to } });
+    expect(args.where).toMatchObject({ deviceId: "d", personId: "p", eventTime: { gte: filters.from, lte: filters.to } });
     expect(args.where.OR).toBeDefined();
     expect(args.skip).toBe(10);
     expect(args.take).toBe(10);
@@ -63,7 +91,16 @@ describe("event queries", () => {
 
   it("returns recent counts including absent categories", async () => {
     db.accessEvent.groupBy.mockResolvedValue([{ result: "DENIED", _count: { _all: 2 } }]);
-    expect(await eventSummary()).toMatchObject({ counts: { GRANTED: 0, DENIED: 2, ALARM: 0, UNKNOWN: 0 }, total: 2 });
+    expect(await eventSummary()).toMatchObject({ counts: { GRANTED: 0, DENIED: 0, ALARM: 0, UNKNOWN: 2 }, total: 2 });
+  });
+
+  it("exposes pre-migration classifications as UNKNOWN and excludes them from DENIED searches", async () => {
+    db.accessEvent.findMany.mockResolvedValue([{ id: "old", result: "DENIED" }]);
+    db.accessEvent.count.mockResolvedValue(1);
+    const result = await listEvents({ page: 1, pageSize: 10 });
+    expect(result.events[0].result).toBe("UNKNOWN");
+    const denied = await listEvents({ result: "DENIED", page: 1, pageSize: 10 });
+    expect(denied).toMatchObject({ events: [], total: 0 });
   });
 });
 
@@ -72,48 +109,114 @@ describe("polling", () => {
     const cursor = new Date("2026-12-18T09:59:00Z");
     db.device.findUnique.mockResolvedValue({ id: "d", enabled: true, lastEventAt: cursor });
     clientForDevice.mockReturnValue({});
-    fetchEvents.mockResolvedValue([event]);
+    fetchEvents.mockResolvedValue({ events: [event], nextPosition: null });
     db.device.update.mockResolvedValue({});
     await pollDeviceEvents("d", new Date("2026-12-18T10:01:00Z"));
     expect(fetchEvents.mock.calls[0][1]).toMatchObject({ startTime: new Date("2026-12-18T09:58:59Z"), endTime: new Date("2026-12-18T10:01:00Z") });
-    expect(db.device.update.mock.calls[0][0].data.lastEventAt).toEqual(new Date("2026-12-18T10:01:00Z"));
-    expect(db.accessEvent.upsert.mock.invocationCallOrder[0]).toBeLessThan(db.device.update.mock.invocationCallOrder[0]);
+    expect(db.device.update.mock.calls.at(-1)?.[0].data.lastEventAt).toEqual(new Date("2026-12-18T10:01:00Z"));
+    expect(db.accessEvent.upsert.mock.invocationCallOrder[0]).toBeLessThan(db.device.update.mock.invocationCallOrder.at(-1)!);
   });
 
-  it("starts a new device at now and never advances the cursor on failure", async () => {
+  it("persists the initial anchor before fetching without advancing the event cursor on failure", async () => {
     db.device.findUnique.mockResolvedValue({ id: "d", enabled: true, lastEventAt: null });
+    db.device.update.mockResolvedValue({});
     fetchEvents.mockRejectedValue(new Error("secret password"));
     await expect(pollDeviceEvents("d", new Date(time))).rejects.toThrow();
     expect(fetchEvents.mock.calls[0][1].startTime).toEqual(new Date(time));
+    expect(db.device.update.mock.calls[0][0].data).toMatchObject({ eventSearchStartAt: new Date(time) });
+    expect(db.device.update.mock.calls.every(([args]) => !("lastEventAt" in args.data))).toBe(true);
+  });
+
+  it("does not persist an unusable search window when the cursor is in the future", async () => {
+    db.device.findUnique.mockResolvedValue({ id: "d", enabled: true, lastEventAt: new Date("2026-12-18T11:00:00Z") });
+    await expect(pollDeviceEvents("d", new Date(time))).rejects.toThrow();
     expect(db.device.update).not.toHaveBeenCalled();
+    expect(fetchEvents).not.toHaveBeenCalled();
   });
 
   it("continues after a device error and records a sanitized error", async () => {
     db.device.findMany.mockResolvedValue([{ id: "bad" }, { id: "good" }]);
     db.device.findUnique.mockImplementation(async ({ where }) => ({ id: where.id, enabled: true, lastEventAt: null }));
-    fetchEvents.mockRejectedValueOnce(new Error("secret password")).mockResolvedValueOnce([]);
+    fetchEvents.mockRejectedValueOnce(new Error("secret password")).mockResolvedValueOnce({ events: [], nextPosition: null });
     db.device.update.mockResolvedValue({});
     await pollEventsOnce();
     expect(fetchEvents).toHaveBeenCalledTimes(2);
-    expect(db.device.update.mock.calls[0][0].data.lastError).not.toContain("secret");
-    expect(db.device.update.mock.calls[1][0].data.lastEventAt).toBeInstanceOf(Date);
+    const updates = db.device.update.mock.calls.map(([arg]) => arg);
+    expect(updates.find((arg) => arg.where.id === "bad" && arg.data.lastError)?.data.lastError).not.toContain("secret");
+    expect(updates.find((arg) => arg.where.id === "good" && arg.data.lastEventAt)?.data.lastEventAt).toBeInstanceOf(Date);
   });
 
   it("does not advance the cursor when ingestion fails", async () => {
     db.device.findUnique.mockResolvedValue({ id: "d", enabled: true, lastEventAt: new Date(time) });
-    fetchEvents.mockResolvedValue([event]);
+    fetchEvents.mockResolvedValue({ events: [event], nextPosition: null });
     db.accessEvent.upsert.mockRejectedValue(new Error("DB failed"));
     await expect(pollDeviceEvents("d", new Date("2026-12-18T10:01:00Z"))).rejects.toThrow();
-    expect(db.device.update).not.toHaveBeenCalled();
+    expect(db.device.update.mock.calls.every(([args]) => !("lastEventAt" in args.data) && (!args.data.eventSearchPosition))).toBe(true);
   });
 
-  it("retries a failed first poll from its original start while the process remains running", async () => {
-    db.device.findUnique.mockResolvedValue({ id: "new-device", enabled: true, lastEventAt: null });
-    fetchEvents.mockRejectedValueOnce(new Error("failed")).mockResolvedValueOnce([]);
+  it("advances only after a malformed event has been quarantined", async () => {
+    const cursor = new Date(time);
+    const now = new Date("2026-12-18T10:01:00Z");
+    db.device.findUnique.mockResolvedValue({ id: "d", enabled: true, lastEventAt: cursor });
+    fetchEvents.mockResolvedValue({ events: [{ ...event, time: "bad" }], nextPosition: null });
     db.device.update.mockResolvedValue({});
+    await pollDeviceEvents("d", now);
+    expect(db.eventQuarantine.upsert).toHaveBeenCalledOnce();
+    expect(db.device.update.mock.calls.at(-1)?.[0].data.lastEventAt).toEqual(now);
+    expect(db.eventQuarantine.upsert.mock.invocationCallOrder[0]).toBeLessThan(db.device.update.mock.invocationCallOrder.at(-1)!);
+    db.device.update.mockClear();
+    db.eventQuarantine.upsert.mockRejectedValue(new Error("database failed"));
+    await expect(pollDeviceEvents("d", now)).rejects.toThrow();
+    expect(db.device.update.mock.calls.every(([args]) => !("lastEventAt" in args.data) && (!args.data.eventSearchPosition))).toBe(true);
+  });
+
+  it("resumes the persisted first anchor after a failed fetch and module restart", async () => {
+    const device: Record<string, unknown> = { id: "new-device", enabled: true, lastEventAt: null };
+    db.device.findUnique.mockImplementation(async () => ({ ...device }));
+    db.device.update.mockImplementation(async ({ data }) => { Object.assign(device, data); return { ...device }; });
+    fetchEvents.mockRejectedValueOnce(new Error("failed")).mockResolvedValueOnce({ events: [], nextPosition: null });
     await expect(pollDeviceEvents("new-device", new Date(time))).rejects.toThrow();
-    await pollDeviceEvents("new-device", new Date("2026-12-18T10:01:00Z"));
+    vi.resetModules();
+    const restarted = await import("../services/eventService.js");
+    await restarted.pollDeviceEvents("new-device", new Date("2026-12-18T10:01:00Z"));
     expect(fetchEvents.mock.calls[1][1].startTime).toEqual(new Date(time));
+  });
+
+  it("checkpoints capped pages and resumes the same search window without advancing the cursor", async () => {
+    const prior = new Date("2026-12-18T09:59:00Z");
+    const end = new Date("2026-12-18T10:01:00Z");
+    const device: Record<string, unknown> = { id: "d", enabled: true, lastEventAt: prior, eventSearchStartAt: null };
+    db.device.findUnique.mockImplementation(async () => ({ ...device }));
+    db.device.update.mockImplementation(async ({ data }) => { Object.assign(device, data); return { ...device }; });
+    fetchEvents.mockResolvedValueOnce({ events: [event], nextPosition: 2 }).mockResolvedValueOnce({ events: [event], nextPosition: null });
+    await pollDeviceEvents("d", end);
+    expect(device.lastEventAt).toEqual(prior);
+    expect(device.eventSearchPosition).toBe(2);
+    const first = fetchEvents.mock.calls[0][1];
+    expect(first.maxPages).toBeLessThanOrEqual(2);
+    vi.resetModules();
+    const restarted = await import("../services/eventService.js");
+    await restarted.pollDeviceEvents("d", new Date("2026-12-18T10:05:00Z"));
+    expect(fetchEvents.mock.calls[1][1]).toMatchObject({
+      startTime: first.startTime, endTime: first.endTime, searchId: first.searchId, startPosition: 2,
+    });
+    expect(device.lastEventAt).toEqual(end);
+    expect(device.eventSearchStartAt).toBeNull();
+  });
+
+  it("starts another device while the first device is still fetching", async () => {
+    db.device.findMany.mockResolvedValue([{ id: "slow" }, { id: "fast" }]);
+    db.device.findUnique.mockImplementation(async ({ where }) => ({ id: where.id, enabled: true, lastEventAt: new Date(time) }));
+    clientForDevice.mockImplementation((device) => device.id);
+    let finish!: (value: unknown) => void;
+    fetchEvents.mockImplementation((client) => client === "slow"
+      ? new Promise((resolve) => { finish = resolve; })
+      : Promise.resolve({ events: [], nextPosition: null }));
+    db.device.update.mockResolvedValue({});
+    const run = pollEventsOnce();
+    await vi.waitFor(() => expect(db.device.update.mock.calls.some(([arg]) => arg.where.id === "fast" && arg.data.lastEventAt)).toBe(true));
+    finish({ events: [], nextPosition: null });
+    await run;
   });
 
   it("does not overlap interval runs and stops future polls on shutdown", async () => {
@@ -128,6 +231,25 @@ describe("polling", () => {
     await stop();
     await vi.advanceTimersByTimeAsync(120000);
     expect(db.device.findMany).toHaveBeenCalledTimes(1);
+    vi.useRealTimers();
+  });
+
+  it("waits for an in-flight device before shutdown completes", async () => {
+    vi.useFakeTimers();
+    db.device.findMany.mockResolvedValue([{ id: "slow" }]);
+    db.device.findUnique.mockResolvedValue({ id: "slow", enabled: true, lastEventAt: new Date(time) });
+    db.device.update.mockResolvedValue({});
+    let finish!: (value: unknown) => void;
+    fetchEvents.mockReturnValue(new Promise((resolve) => { finish = resolve; }));
+    const stop = startEventPolling();
+    await vi.advanceTimersByTimeAsync(0);
+    let stopped = false;
+    const closing = stop().then(() => { stopped = true; });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(stopped).toBe(false);
+    finish({ events: [], nextPosition: null });
+    await closing;
+    expect(stopped).toBe(true);
     vi.useRealTimers();
   });
 });

@@ -13,7 +13,7 @@ function safeError(error: unknown) {
 
 export async function pollEventsOnce() {
   const devices = await prisma.device.findMany({ where: { enabled: true }, select: { id: true } });
-  for (const device of devices) {
+  await Promise.all(devices.map(async (device) => {
     try {
       await pollDeviceEvents(device.id);
     } catch (error) {
@@ -23,7 +23,7 @@ export async function pollEventsOnce() {
         // A deleted device or database error must not prevent other devices.
       }
     }
-  }
+  }));
 }
 
 export function startEventPolling() {

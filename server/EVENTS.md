@@ -2,20 +2,29 @@
 
 The ISAPI `/ISAPI/AccessControl/AcsEvent?format=json` search, paging, time
 format, and event fields are **provisional and unverified on the target
-terminal/firmware**. The small code mapping is derived from Hikvision's
-[published SDK event table](https://open.hikvision.com/hardware/v2/%E7%BB%93%E6%9E%84%E4%BD%93/NET_DVR_ACS_ALARM_INFO.html),
-not confirmed for this ISAPI response. Other codes are UNKNOWN. Do not rely on
-these categories for security or safety decisions before device validation.
+terminal/firmware**. All events are classified UNKNOWN until a device/firmware
+mapping is verified; vendor major/minor codes and raw payload are preserved.
+The migration also resets prior unverified classifications to UNKNOWN.
 No notifications are sent and no access-control settings are changed.
 
-Polling starts at the current time for each new device. Once a search and all
-ingestion succeed, the device cursor is stored in PostgreSQL; subsequent polls
-re-read one second of overlap and deduplicate. Initial failed attempts are retried
-from their original start only while this process remains running; a restart
-before the first successful poll starts at the new current time. Late-arriving
-events older than the overlap, device/server clock skew, and multiple server
-instances polling the same device can cause missed or duplicated observations.
-Run one poller instance until device timing and distributed locking are verified.
+Polling starts at the current time for each new device. Before the first fetch,
+the initial anchor, fixed end time, search ID and offset are stored in PostgreSQL
+for retry after failure or restart. Each cycle fetches at most two pages of 100
+records per enabled device concurrently. Successful batches are ingested before
+their offset is checkpointed. The cursor advances to the fixed end only after
+the complete search; later searches re-read one second and deduplicate.
+Invalid timestamps and non-object records are stored in `EventQuarantine` with
+their original JSON, a sanitized reason and a deduplication key. Invalid cards
+remain in the event's raw payload without a card or person match. A database
+failure while storing either events or quarantine leaves the checkpoint unchanged.
+
+Continuation assumes the terminal provides stable pagination for a fixed search
+ID and time window; that behavior is unverified. Records inserted, removed or
+reordered ahead of an offset can cause misses or duplicates. Late-arriving events
+older than the overlap, device/server clock skew, and multiple server instances
+polling the same device can also cause gaps. Run one poller instance until device
+timing and distributed locking are verified. Device requests use a five-second
+timeout per search page; database operations have no task-specific deadline.
 Absent a device serial/id, identical events in the same second with identical
 card, codes, door and verification mode cannot reliably be distinguished.
 
@@ -23,5 +32,6 @@ card, codes, door and verification mode cannot reliably be distinguished.
 `personId`, `result`, `q`, `page` (default 1), and `pageSize` (default 50,
 maximum 100). `GET /api/events/summary` counts stored events over the last 24
 hours. Both require an active viewer, operator, or admin session. The API omits
-the stored raw payload and device credentials. Raw payloads remain in the
-database and may contain personal data; protect database access and backups.
+the stored raw payload and device credentials. Event and quarantine raw payloads
+remain in the database and may contain personal data; protect database access
+and backups. Quarantine records currently require database access to inspect.

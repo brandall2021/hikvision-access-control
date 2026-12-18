@@ -16,17 +16,18 @@ export async function unlinkAccess(_client: HikvisionClient, _employeeNo: string
 
 // Provisional read-only search: endpoint, status semantics, timezone and event
 // codes must be verified against the target terminal and its firmware.
-export async function fetchAcsEvents(client: HikvisionClient, options: { startTime: Date; endTime: Date; maxResults: number }): Promise<Record<string, unknown>[]> {
-  const { startTime, endTime, maxResults } = options;
-  if (!Number.isInteger(maxResults) || maxResults < 1 || maxResults > 1000 || !Number.isFinite(startTime.getTime()) || !Number.isFinite(endTime.getTime()) || startTime > endTime) {
+export async function fetchAcsEvents(client: HikvisionClient, options: { startTime: Date; endTime: Date; maxResults: number; maxPages?: number; searchId?: string; startPosition?: number }): Promise<{ events: unknown[]; nextPosition: number | null }> {
+  const { startTime, endTime, maxResults, maxPages = 2, searchId = randomUUID(), startPosition = 0 } = options;
+  if (!Number.isInteger(maxResults) || maxResults < 1 || maxResults > 100 || !Number.isInteger(maxPages) || maxPages < 1 || maxPages > 2 ||
+      !Number.isSafeInteger(startPosition) || startPosition < 0 || startPosition > 2147483447 || !searchId ||
+      !Number.isFinite(startTime.getTime()) || !Number.isFinite(endTime.getTime()) || startTime > endTime) {
     throw new HikvisionError("RESPONSE", "Invalid event search");
   }
-  const searchID = randomUUID();
-  const events: Record<string, unknown>[] = [];
-  let position = 0;
-  for (let page = 0; page < 10000; page++) {
+  const events: unknown[] = [];
+  let position = startPosition;
+  for (let page = 0; page < maxPages; page++) {
     const response = await client.post("/ISAPI/AccessControl/AcsEvent?format=json", {
-      AcsEventCond: { searchID, searchResultPosition: position, maxResults, major: 0, minor: 0, startTime: startTime.toISOString(), endTime: endTime.toISOString() },
+      AcsEventCond: { searchID: searchId, searchResultPosition: position, maxResults, major: 0, minor: 0, startTime: startTime.toISOString(), endTime: endTime.toISOString() },
     });
     const root = response && typeof response === "object" ? response as Record<string, unknown> : {};
     const body = root.AcsEvent && typeof root.AcsEvent === "object" ? root.AcsEvent as Record<string, unknown> : {};
@@ -34,17 +35,16 @@ export async function fetchAcsEvents(client: HikvisionClient, options: { startTi
     const list = body.InfoList ?? (status === "NO MATCH" ? [] : undefined);
     if (!["OK", "MORE", "NO MATCH"].includes(String(status)) || !Array.isArray(list) ||
         !Number.isInteger(body.numOfMatches) || body.numOfMatches !== list.length || list.length > maxResults ||
-        list.some((item) => !item || typeof item !== "object" || Array.isArray(item)) ||
         (body.totalMatches !== undefined && (!Number.isInteger(body.totalMatches) || (body.totalMatches as number) < position + list.length ||
           (status !== "MORE" && body.totalMatches !== position + list.length))) ||
         (status === "MORE" && list.length === 0) || (status === "NO MATCH" && list.length !== 0)) {
       throw new HikvisionError("RESPONSE", "Invalid event search response");
     }
-    events.push(...list as Record<string, unknown>[]);
+    events.push(...list);
     position += list.length;
-    if (status !== "MORE") return events;
+    if (status !== "MORE") return { events, nextPosition: null };
   }
-  throw new HikvisionError("RESPONSE", "Event search exceeded page limit");
+  return { events, nextPosition: position };
 }
 
 // Endpoint and response shapes require verification against the target firmware.

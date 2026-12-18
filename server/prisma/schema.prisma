@@ -57,6 +57,10 @@ model Device {
   lastSeenAt        DateTime?
   lastSyncAt        DateTime?
   lastEventAt       DateTime?
+  eventSearchStartAt DateTime?
+  eventSearchEndAt  DateTime?
+  eventSearchId     String?
+  eventSearchPosition Int @default(0)
   lastError         String?
   createdAt         DateTime  @default(now())
   updatedAt         DateTime  @updatedAt
@@ -64,6 +68,7 @@ model Device {
   accessRules       AccessRule[]
   personDeviceSyncs PersonDeviceSync[]
   accessEvents      AccessEvent[]
+  eventQuarantines  EventQuarantine[]
 }
 
 model Person {
@@ -172,6 +177,18 @@ model AccessEvent {
   @@index([eventTime])
   @@index([deviceId, eventTime])
   @@index([personId, eventTime])
+}
+
+model EventQuarantine {
+  id         String   @id @default(uuid()) @db.Uuid
+  deviceId   String   @db.Uuid
+  rawPayload Json
+  error      String
+  dedupeKey  String   @unique
+  createdAt  DateTime @default(now())
+  device     Device   @relation(fields: [deviceId], references: [id], onDelete: Cascade)
+
+  @@index([deviceId, createdAt])
 }
 
 model AuditLog {
