@@ -7,7 +7,7 @@ const { db } = vi.hoisted(() => ({
     accessEvent: { upsert: vi.fn() },
     eventQuarantine: { upsert: vi.fn() },
     user: { findMany: vi.fn() },
-    notification: { create: vi.fn(), findFirst: vi.fn(), updateMany: vi.fn(), findMany: vi.fn(), count: vi.fn() },
+    notification: { upsert: vi.fn(), updateMany: vi.fn(), findMany: vi.fn(), count: vi.fn() },
   },
 }));
 vi.mock("../db.js", () => ({ prisma: db }));
@@ -26,8 +26,7 @@ beforeEach(() => {
   db.device.findUnique.mockResolvedValue({ id: "device", enabled: true, lastEventAt: new Date("2026-12-18T10:00:00Z") });
   db.device.update.mockResolvedValue({});
   db.user.findMany.mockResolvedValue([]);
-  db.notification.create.mockResolvedValue({});
-  db.notification.findFirst.mockResolvedValue(null);
+  db.notification.upsert.mockResolvedValue({});
   db.notification.updateMany.mockResolvedValue({ count: 0 });
 });
 afterEach(() => vi.unstubAllGlobals());

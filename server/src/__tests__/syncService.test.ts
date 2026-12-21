@@ -7,7 +7,7 @@ const { db, api } = vi.hoisted(() => {
     device: { findUnique: vi.fn() },
     accessRule: { findMany: vi.fn() },
     user: { findMany: vi.fn() },
-    notification: { create: vi.fn(), findFirst: vi.fn(), updateMany: vi.fn(), findMany: vi.fn(), count: vi.fn() },
+    notification: { upsert: vi.fn(), updateMany: vi.fn(), findMany: vi.fn(), count: vi.fn() },
     $queryRaw: vi.fn(),
     $transaction: vi.fn(),
   };
@@ -31,8 +31,7 @@ beforeEach(() => {
   db.person.findUnique.mockResolvedValue(structuredClone(originalPerson));
   db.device.findUnique.mockResolvedValue({ id: "device", enabled: true });
   db.user.findMany.mockResolvedValue([]);
-  db.notification.create.mockResolvedValue({});
-  db.notification.findFirst.mockResolvedValue(null);
+  db.notification.upsert.mockResolvedValue({});
   db.notification.updateMany.mockResolvedValue({ count: 0 });
 });
 
@@ -68,6 +67,12 @@ describe("syncPersonToDevice", () => {
     expect(await syncPersonToDevice("person", "device")).toEqual(expect.objectContaining({ status: "ERROR" }));
     expect(db.personDeviceSync.update).toHaveBeenLastCalledWith(expect.objectContaining({ data: expect.objectContaining({ status: "ERROR", lastError: expect.not.stringContaining("secret") }) }));
     expect((await syncPersonToDevice("person", "device")).status).toBe("SYNCED");
+  });
+
+  it("keeps returning ERROR when notification delivery fails", async () => {
+    api.applyAccess.mockRejectedValueOnce(new Error("boom"));
+    db.notification.upsert.mockRejectedValueOnce(new Error("notification down"));
+    await expect(syncPersonToDevice("person", "device")).resolves.toMatchObject({ status: "ERROR" });
   });
 
   it("records PENDING before attempting a transaction that cannot commit", async () => {

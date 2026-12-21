@@ -5,7 +5,7 @@ const { db, api } = vi.hoisted(() => ({
     user: { findUnique: vi.fn(), findMany: vi.fn() },
     device: { findUnique: vi.fn() },
     person: { findUnique: vi.fn() },
-    notification: { create: vi.fn(), findFirst: vi.fn(), findMany: vi.fn(), count: vi.fn(), updateMany: vi.fn() },
+    notification: { upsert: vi.fn(), findMany: vi.fn(), count: vi.fn(), updateMany: vi.fn() },
     personDeviceSync: { upsert: vi.fn(), update: vi.fn(), findMany: vi.fn() },
     accessRule: { findMany: vi.fn() },
     $queryRaw: vi.fn(),
@@ -35,8 +35,7 @@ beforeEach(() => {
   ]);
   db.device.findUnique.mockResolvedValue({ id: "device-1", name: "Entrada", location: "Principal" });
   db.person.findUnique.mockResolvedValue({ id: "person-1", firstName: "Ana", lastName: "López", employeeNo: "EMP123" });
-  db.notification.create.mockImplementation(async (args) => ({ id: `n-${db.notification.create.mock.calls.length}`, read: false, createdAt: new Date("2026-12-21T10:00:00Z"), ...args.data }));
-  db.notification.findFirst.mockResolvedValue(null);
+  db.notification.upsert.mockImplementation(async (args) => ({ id: `n-${db.notification.upsert.mock.calls.length}`, read: false, createdAt: new Date("2026-12-21T10:00:00Z"), ...args.create }));
   db.notification.findMany.mockResolvedValue([]);
   db.notification.count.mockResolvedValue(0);
   db.notification.updateMany.mockResolvedValue({ count: 0 });
@@ -57,8 +56,10 @@ describe("notificaciones", () => {
     db.device.findUnique.mockResolvedValue({ id: "device-1", enabled: true, name: "Entrada", location: "Principal" });
     const result = await syncPersonToDevice("person-1", "device-1");
     expect(result.status).toBe("ERROR");
-    expect(db.notification.create.mock.calls.map(([args]) => args.data.userId)).toEqual([adminId, operatorId]);
-    expect(db.notification.create.mock.calls.every(([args]) => args.data.type === "SYNC_ERROR")).toBe(true);
+    expect(db.notification.upsert.mock.calls.map(([args]) => args.create.userId)).toEqual([adminId, operatorId]);
+    expect(db.notification.upsert.mock.calls.every(([args]) => args.create.type === "SYNC_ERROR")).toBe(true);
+    expect(db.notification.upsert.mock.calls.map(([args]) => args.where.dedupeKey)).toHaveLength(2);
+    expect(db.notification.upsert.mock.calls[0][0].where.dedupeKey).not.toBe(db.notification.upsert.mock.calls[1][0].where.dedupeKey);
   });
 
   it("lista solo las notificaciones del usuario autenticado y marca una como leída", async () => {
@@ -82,6 +83,12 @@ describe("notificaciones", () => {
     expect(readAll.statusCode).toBe(200);
     expect(db.notification.updateMany).toHaveBeenLastCalledWith({ where: { userId: actorId, read: false }, data: { read: true } });
     await app.close();
+  });
+
+  it("no falla si la notificación no se puede persistir", async () => {
+    db.notification.upsert.mockRejectedValueOnce(new Error("notification down"));
+    const result = await syncPersonToDevice("person-1", "device-1");
+    expect(result.status).toBe("ERROR");
   });
 
   it("rechaza leer una notificación ajena", async () => {

@@ -7,7 +7,7 @@ const { db, fetchEvents, clientForDevice } = vi.hoisted(() => ({
     accessEvent: { upsert: vi.fn(), findMany: vi.fn(), count: vi.fn(), groupBy: vi.fn(), deleteMany: vi.fn() },
     eventQuarantine: { upsert: vi.fn(), findMany: vi.fn(), count: vi.fn(), deleteMany: vi.fn() },
     user: { findMany: vi.fn() },
-    notification: { create: vi.fn(), findFirst: vi.fn(), updateMany: vi.fn(), findMany: vi.fn(), count: vi.fn() },
+    notification: { upsert: vi.fn(), updateMany: vi.fn(), findMany: vi.fn(), count: vi.fn() },
     $queryRaw: vi.fn(),
     $queryRawUnsafe: vi.fn(),
     $transaction: vi.fn(),
@@ -37,8 +37,7 @@ beforeEach(() => {
   db.eventQuarantine.count.mockResolvedValue(0);
   db.eventQuarantine.deleteMany.mockResolvedValue({ count: 0 });
   db.user.findMany.mockResolvedValue([]);
-  db.notification.create.mockResolvedValue({});
-  db.notification.findFirst.mockResolvedValue(null);
+  db.notification.upsert.mockResolvedValue({});
   db.notification.updateMany.mockResolvedValue({ count: 0 });
   db.$queryRaw.mockResolvedValue([{ acquired: true }]);
   db.$queryRawUnsafe.mockImplementation(async (sql: string) => {
@@ -95,6 +94,12 @@ describe("event ingestion", () => {
     expect(db.eventQuarantine.upsert).toHaveBeenCalledTimes(2);
     expect(db.eventQuarantine.upsert.mock.calls[1][0].create.rawPayload).toBe("bad");
     expect(db.accessEvent.upsert).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps ingestion going when quarantine notifications fail", async () => {
+    db.notification.upsert.mockRejectedValueOnce(new Error("notification down"));
+    await expect(ingestEvents("device-1", [{ ...event, time: "bad" }])).resolves.toBeUndefined();
+    expect(db.eventQuarantine.upsert).toHaveBeenCalledOnce();
   });
 
   it("classifies events using the configured major.minor map", async () => {

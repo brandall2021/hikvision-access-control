@@ -49,13 +49,21 @@ export async function syncPersonToDevice(personId: string, deviceId: string): Pr
           where: { personId_deviceId: { personId, deviceId } },
           data: { status: "ERROR", lastError: safeError, payloadHash: null },
         });
-        await notifySyncError({ personId, deviceId });
+        try {
+          await notifySyncError({ personId, deviceId });
+        } catch {
+          // Best effort: sync result must not depend on notification delivery.
+        }
         return { personId, deviceId, status: "ERROR" as const, error: safeError };
       }
     }, { timeout: 120000 });
   } catch {
     // The committed PENDING marker remains if the transaction cannot commit.
-    await notifySyncError({ personId, deviceId });
+    try {
+      await notifySyncError({ personId, deviceId });
+    } catch {
+      // Best effort: sync result must not depend on notification delivery.
+    }
     return { personId, deviceId, status: "ERROR", error: safeError };
   }
 }

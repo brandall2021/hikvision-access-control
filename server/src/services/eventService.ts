@@ -120,7 +120,11 @@ export async function ingestEvents(deviceId: string, rawEvents: unknown[]) {
         where: { dedupeKey }, update: {},
         create: { deviceId, dedupeKey, error: unsafeReason, rawPayload: { encoding, json } },
       });
-      await notifyQuarantineCreated({ deviceId, timestamp: quarantine.createdAt });
+      try {
+        await notifyQuarantineCreated({ deviceId, timestamp: quarantine.createdAt });
+      } catch {
+        // Best effort: ingestion must continue even if notification delivery fails.
+      }
       continue;
     }
     const raw = item && typeof item === "object" && !Array.isArray(item) ? item as Record<string, unknown> : null;
@@ -130,7 +134,11 @@ export async function ingestEvents(deviceId: string, rawEvents: unknown[]) {
         where: { dedupeKey }, update: {},
         create: { deviceId, dedupeKey, error: "Invalid event record", rawPayload: item === null ? Prisma.JsonNull : item as Prisma.InputJsonValue },
       });
-      await notifyQuarantineCreated({ deviceId, timestamp: quarantine.createdAt });
+      try {
+        await notifyQuarantineCreated({ deviceId, timestamp: quarantine.createdAt });
+      } catch {
+        // Best effort: ingestion must continue even if notification delivery fails.
+      }
       continue;
     }
     const timestamp = text(raw.time);
@@ -143,7 +151,11 @@ export async function ingestEvents(deviceId: string, rawEvents: unknown[]) {
         where: { dedupeKey }, update: {},
         create: { deviceId, dedupeKey, error: "Invalid event timestamp", rawPayload: raw as Prisma.InputJsonObject },
       });
-      await notifyQuarantineCreated({ deviceId, timestamp: quarantine.createdAt });
+      try {
+        await notifyQuarantineCreated({ deviceId, timestamp: quarantine.createdAt });
+      } catch {
+        // Best effort: ingestion must continue even if notification delivery fails.
+      }
       continue;
     }
     const inputCard = text(raw.cardNo);
