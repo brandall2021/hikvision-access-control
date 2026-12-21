@@ -27,7 +27,10 @@ export async function request<T>(path: string, init: RequestInit = {}): Promise<
     unauthorizedListeners.forEach(listener => listener());
   }
   let data: any = {};
-  try { data = await response.json(); } catch { /* cuerpo vacío o no JSON */ }
+  try {
+    const parsed = await response.json();
+    if (parsed !== null && typeof parsed === "object") data = parsed;
+  } catch { /* cuerpo vacío, no JSON o no objeto */ }
   if (!response.ok) throw new ApiError(data.error || "Error de solicitud", response.status);
   return data as T;
 }
