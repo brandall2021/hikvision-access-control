@@ -8,11 +8,11 @@ const { db } = vi.hoisted(() => ({
     user: { findUnique: vi.fn() },
     $queryRaw: vi.fn(),
     $queryRawUnsafe: vi.fn(),
-    $transaction: vi.fn(),
   },
 }));
 
 vi.mock("../db.js", () => ({ prisma: db }));
+vi.mock("../jobs/pollingLockClient.js", () => ({ pollingLockClient: db }));
 
 import { buildApp } from "../app.js";
 import { listQuarantine } from "../services/eventService.js";
@@ -32,8 +32,12 @@ describe("quarantine and retention", () => {
     db.eventQuarantine.deleteMany.mockResolvedValue({ count: 0 });
     db.accessEvent.findMany.mockResolvedValue([]);
     db.accessEvent.deleteMany.mockResolvedValue({ count: 0 });
-    db.$transaction.mockImplementation(async (fn) => fn(db));
-    db.$queryRawUnsafe.mockResolvedValue([{ acquired: true }]);
+    db.$queryRawUnsafe.mockImplementation(async (sql: string) => {
+      if (sql.includes("pg_try_advisory_lock")) return [{ acquired: true }];
+      if (sql.includes("pg_advisory_unlock")) return [{ released: true }];
+      if (sql.includes("pg_locks")) return [{ held: true }];
+      return [];
+    });
     db.user.findUnique.mockResolvedValue({ id: adminId, username: "admin", name: "Admin", role: "ADMIN", active: true, tokenVersion: 0 });
   });
 

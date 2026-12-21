@@ -14,6 +14,7 @@ const { db, fetchEvents, clientForDevice } = vi.hoisted(() => ({
   clientForDevice: vi.fn(),
 }));
 vi.mock("../db.js", () => ({ prisma: db }));
+vi.mock("../jobs/pollingLockClient.js", () => ({ pollingLockClient: db }));
 vi.mock("../services/deviceService.js", () => ({ clientForDevice }));
 vi.mock("../integrations/hikvision/hikvisionApi.js", () => ({ fetchAcsEvents: fetchEvents }));
 import { ingestEvents, listEvents, pollDeviceEvents, eventSummary } from "../services/eventService.js";
@@ -34,8 +35,12 @@ beforeEach(() => {
   db.eventQuarantine.count.mockResolvedValue(0);
   db.eventQuarantine.deleteMany.mockResolvedValue({ count: 0 });
   db.$queryRaw.mockResolvedValue([{ acquired: true }]);
-  db.$queryRawUnsafe.mockResolvedValue([{ acquired: true }]);
-  db.$transaction.mockImplementation(async (fn) => fn(db));
+  db.$queryRawUnsafe.mockImplementation(async (sql: string) => {
+    if (sql.includes("pg_try_advisory_lock")) return [{ acquired: true }];
+    if (sql.includes("pg_advisory_unlock")) return [{ released: true }];
+    if (sql.includes("pg_locks")) return [{ held: true }];
+    return [];
+  });
 });
 
 describe("event ingestion", () => {
@@ -307,6 +312,18 @@ describe("polling", () => {
     await closing;
     expect(stopped).toBe(true);
     vi.useRealTimers();
+  });
+
+  it("aborts polling when the advisory lock is no longer held", async () => {
+    db.$queryRawUnsafe
+      .mockResolvedValueOnce([{ acquired: true }])
+      .mockResolvedValueOnce([{ held: false }]);
+    db.device.findMany.mockResolvedValue([{ id: "stale" }]);
+    await pollEventsOnce();
+    expect(db.$queryRawUnsafe).toHaveBeenNthCalledWith(1, "SELECT pg_try_advisory_lock(723194) AS acquired");
+    expect(db.$queryRawUnsafe).toHaveBeenNthCalledWith(2, "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE locktype = 'advisory' AND pid = pg_backend_pid() AND classid = 0 AND objid = 723194 AND objsubid = 1) AS held");
+    expect(db.device.findMany).not.toHaveBeenCalled();
+    expect(fetchEvents).not.toHaveBeenCalled();
   });
 
   it("does not overlap interval runs and stops future polls on shutdown", async () => {

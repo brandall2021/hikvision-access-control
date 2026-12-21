@@ -3,15 +3,15 @@ import { env } from "../env.js";
 import { HikvisionError } from "../integrations/hikvision/client.js";
 import { cleanupOldEvents } from "../services/retentionService.js";
 import { pollDeviceEvents } from "../services/eventService.js";
+import { pollingLockClient } from "./pollingLockClient.js";
 
 const POLLING_LOCK_ID = 723194;
+const POLLING_LOCK_CLASSID = 0;
+const POLLING_LOCK_OBJID = 723194;
 const RETENTION_INTERVAL_MS = 24 * 60 * 60 * 1000;
-const POLLING_LOCK_TIMEOUT_MS = 24 * 60 * 60 * 1000;
 
 let pollingLockAcquiring = false;
 let pollingLockHeld = false;
-let pollingLockRelease: (() => void) | null = null;
-let pollingLockCompletion: Promise<void> | null = null;
 
 function safeError(error: unknown) {
   if (error instanceof HikvisionError) {
@@ -33,53 +33,45 @@ async function pollSafely(deviceId: string) {
   }
 }
 
+async function assertPollingLockHeld() {
+  if (!pollingLockHeld) return false;
+  try {
+    const rows = await pollingLockClient.$queryRawUnsafe<{ held: boolean }[]>(
+      `SELECT EXISTS (SELECT 1 FROM pg_locks WHERE locktype = 'advisory' AND pid = pg_backend_pid() AND classid = ${POLLING_LOCK_CLASSID} AND objid = ${POLLING_LOCK_OBJID} AND objsubid = 1) AS held`,
+    );
+    if (rows[0]?.held === true) return true;
+  } catch {
+    // If the session disappeared or switched, the polling lock is no longer valid.
+  }
+  pollingLockHeld = false;
+  return false;
+}
+
 export async function tryAcquirePollingLock() {
   if (pollingLockAcquiring || pollingLockHeld) return false;
   pollingLockAcquiring = true;
-
-  let resolveAcquired!: (acquired: boolean) => void;
-  let resolveCompletion!: () => void;
-  const acquired = new Promise<boolean>((resolve) => { resolveAcquired = resolve; });
-  pollingLockCompletion = new Promise<void>((resolve) => { resolveCompletion = resolve; });
-  const hold = new Promise<void>((resolve) => { pollingLockRelease = resolve; });
-
-  void prisma.$transaction(async (tx) => {
-    try {
-      const rows = await tx.$queryRawUnsafe<{ acquired: boolean }[]>(`SELECT pg_try_advisory_lock(${POLLING_LOCK_ID}) AS acquired`);
-      if (rows[0]?.acquired !== true) {
-        resolveAcquired(false);
-        return false;
-      }
-      pollingLockHeld = true;
-      resolveAcquired(true);
-      await hold;
-      await tx.$queryRawUnsafe(`SELECT pg_advisory_unlock(${POLLING_LOCK_ID})`);
-      return true;
-    } finally {
-      pollingLockAcquiring = false;
-      pollingLockHeld = false;
-      pollingLockRelease = null;
-      pollingLockCompletion = null;
-      resolveCompletion();
-    }
-  }, { timeout: POLLING_LOCK_TIMEOUT_MS }).catch(() => {
-    pollingLockAcquiring = false;
+  try {
+    const rows = await pollingLockClient.$queryRawUnsafe<{ acquired: boolean }[]>(`SELECT pg_try_advisory_lock(${POLLING_LOCK_ID}) AS acquired`);
+    if (rows[0]?.acquired !== true) return false;
+    pollingLockHeld = true;
+    return true;
+  } catch {
     pollingLockHeld = false;
-    pollingLockRelease = null;
-    pollingLockCompletion = null;
-    resolveAcquired(false);
-    resolveCompletion();
-  });
-
-  return acquired;
+    return false;
+  } finally {
+    pollingLockAcquiring = false;
+  }
 }
 
 export async function releasePollingLock() {
-  if (!pollingLockRelease) return;
-  const completion = pollingLockCompletion;
-  pollingLockRelease();
-  pollingLockRelease = null;
-  await completion;
+  if (!pollingLockHeld) return;
+  try {
+    await pollingLockClient.$queryRawUnsafe(`SELECT pg_advisory_unlock(${POLLING_LOCK_ID})`);
+  } catch {
+    // If the session was lost, PostgreSQL already dropped the advisory lock.
+  } finally {
+    pollingLockHeld = false;
+  }
 }
 
 async function scheduleDevices(active: Map<string, Promise<void>>, canStart: () => boolean) {
@@ -105,7 +97,9 @@ export async function pollEventsOnce() {
   const locked = await tryAcquirePollingLock();
   if (!locked) return;
   try {
+    if (!(await assertPollingLockHeld())) return;
     await safeCleanup();
+    if (!(await assertPollingLockHeld())) return;
     await scheduleDevices(active, () => true);
     await Promise.all(active.values());
   } finally {
@@ -120,44 +114,77 @@ export function startEventPolling() {
   let retentionTimer: ReturnType<typeof setInterval> | undefined;
   let stopped = false;
   let lockHeld = false;
-  const run = () => {
+  const timer = setInterval(run, env.POLL_INTERVAL_MS);
+
+  async function stopWithoutRelease() {
+    stopped = true;
+    lockHeld = false;
+    clearInterval(timer);
+    clearInterval(retentionTimer);
+  }
+
+  async function stopWithRelease() {
+    stopped = true;
+    clearInterval(timer);
+    clearInterval(retentionTimer);
+    if (lockHeld) {
+      lockHeld = false;
+      await releasePollingLock();
+    }
+  }
+
+  function run() {
     if (!stopped && lockHeld && !scanning) {
       scanning = (async () => {
+        if (!(await assertPollingLockHeld())) {
+          console.info("Event polling stopped: advisory lock lost");
+          await stopWithoutRelease();
+          return;
+        }
+        if (stopped) return;
         await scheduleDevices(active, () => !stopped);
       })().catch(() => {
         // Avoid logging database or transport errors which may contain secrets.
         console.error("Event polling failed");
       }).finally(() => { scanning = undefined; });
     }
-  };
-  const timer = setInterval(run, env.POLL_INTERVAL_MS);
+  }
+
   const bootstrap = (async () => {
     const locked = await tryAcquirePollingLock();
     if (!locked) {
       console.info("Event polling skipped: another process already holds the lock");
-      stopped = true;
-      clearInterval(timer);
+      await stopWithoutRelease();
       return;
     }
     lockHeld = true;
+    if (stopped) {
+      await releasePollingLock();
+      return;
+    }
     retentionTimer = setInterval(() => { void safeCleanup(); }, RETENTION_INTERVAL_MS);
+    if (!(await assertPollingLockHeld())) {
+      console.info("Event polling stopped: advisory lock lost");
+      await stopWithoutRelease();
+      return;
+    }
     cleanup = safeCleanup();
     await cleanup;
+    if (!(await assertPollingLockHeld())) {
+      console.info("Event polling stopped: advisory lock lost");
+      await stopWithoutRelease();
+      return;
+    }
     run();
   })().catch(() => {
     console.error("Event polling failed");
   });
+
   return async () => {
-    stopped = true;
-    clearInterval(timer);
-    clearInterval(retentionTimer);
+    await stopWithRelease();
     await bootstrap;
     await scanning;
     await cleanup;
     await Promise.all(active.values());
-    if (lockHeld) {
-      lockHeld = false;
-      await releasePollingLock();
-    }
   };
 }
