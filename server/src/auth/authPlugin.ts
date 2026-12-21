@@ -3,12 +3,12 @@ import fastifyPlugin from "fastify-plugin";
 import fastifyJwt from "@fastify/jwt";
 import fastifyCookie from "@fastify/cookie";
 import { env } from "../env.js";
-import { findSafeById, type Role, type SafeUser } from "../services/userService.js";
+import { findAuthUserById, toSafeUser, type Role, type SafeUser } from "../services/userService.js";
 
 declare module "@fastify/jwt" {
   interface FastifyJWT {
-    payload: { id: string; sub: string; username: string; role: Role };
-    user: { id: string; sub: string; username: string; role: Role };
+    payload: { id: string; sub: string; username: string; role: Role; ver?: number };
+    user: { id: string; sub: string; username: string; role: Role; ver?: number };
   }
 }
 
@@ -33,14 +33,23 @@ async function authPluginImpl(app: FastifyInstance) {
     },
   });
 
-  app.decorate("requireAuth", async (request: FastifyRequest, reply: FastifyReply) => {
+  async function authenticateRequest(request: FastifyRequest): Promise<SafeUser | null> {
     try {
       await request.jwtVerify();
     } catch {
-      return reply.code(401).send({ error: "Unauthorized" });
+      return null;
     }
-    const user = await findSafeById(request.user.id);
-    if (!user || !user.active) {
+    const user = await findAuthUserById(request.user.id);
+    if (!user || !user.active) return null;
+    // Tokens emitidos antes de esta versión no traen `ver`: se tratan como versión 0
+    // y quedan invalidados en cuanto el usuario sube su tokenVersion.
+    if ((request.user.ver ?? 0) !== (user.tokenVersion ?? 0)) return null;
+    return toSafeUser(user);
+  }
+
+  app.decorate("requireAuth", async (request: FastifyRequest, reply: FastifyReply) => {
+    const user = await authenticateRequest(request);
+    if (!user) {
       return reply.code(401).send({ error: "Unauthorized" });
     }
     request.currentUser = user;
@@ -50,13 +59,8 @@ async function authPluginImpl(app: FastifyInstance) {
     return async (request: FastifyRequest, reply: FastifyReply) => {
       // requireAuth must run first to populate currentUser
       if (!request.currentUser) {
-        try {
-          await request.jwtVerify();
-        } catch {
-          return reply.code(401).send({ error: "Unauthorized" });
-        }
-        const user = await findSafeById(request.user.id);
-        if (!user || !user.active) {
+        const user = await authenticateRequest(request);
+        if (!user) {
           return reply.code(401).send({ error: "Unauthorized" });
         }
         request.currentUser = user;

@@ -14,6 +14,9 @@ export type SafeUser = {
   updatedAt: Date;
 };
 
+// tokenVersion solo se usa para firmar/validar JWT; nunca se expone en respuestas.
+export type AuthUser = SafeUser & { tokenVersion: number };
+
 export function toSafeUser(user: any): SafeUser {
   return {
     id: user.id,
@@ -34,8 +37,13 @@ async function findById(id: string) {
   return prisma.user.findUnique({ where: { id } });
 }
 
-export async function findSafeById(id: string): Promise<SafeUser | null> {
+export async function findAuthUserById(id: string): Promise<AuthUser | null> {
   const user = await findById(id);
+  return user ? { ...toSafeUser(user), tokenVersion: user.tokenVersion ?? 0 } : null;
+}
+
+export async function findSafeById(id: string): Promise<SafeUser | null> {
+  const user = await findAuthUserById(id);
   return user ? toSafeUser(user) : null;
 }
 
@@ -83,19 +91,34 @@ export async function updateUser(
     data.passwordHash = await hashPassword(input.password);
   }
   const user = await prisma.user.update({ where: { id }, data });
+  if (
+    input.password !== undefined ||
+    input.role !== undefined ||
+    input.active !== undefined
+  ) {
+    await bumpTokenVersion(id);
+  }
   return toSafeUser(user);
 }
 
+export async function bumpTokenVersion(userId: string): Promise<void> {
+  await prisma.user.update({
+    where: { id: userId },
+    data: { tokenVersion: { increment: 1 } },
+  });
+}
+
 export async function deleteUser(id: string): Promise<void> {
+  await bumpTokenVersion(id);
   await prisma.user.delete({ where: { id } });
 }
 
-export async function authenticate(username: string, password: string) {
+export async function authenticate(username: string, password: string): Promise<AuthUser | null> {
   const user = await findByUsername(username);
   if (!user || !user.active) return null;
   const ok = await verifyPassword(password, user.passwordHash);
   if (!ok) return null;
-  return toSafeUser(user);
+  return { ...toSafeUser(user), tokenVersion: user.tokenVersion ?? 0 };
 }
 
 export async function seedAdminIfNone(): Promise<void> {

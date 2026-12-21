@@ -23,16 +23,18 @@ export async function authRoutes(app: FastifyInstance) {
     if (!parsed.success) {
       return reply.code(400).send({ error: "Invalid request" });
     }
-    const user = await authenticate(parsed.data.username, parsed.data.password);
-    if (!user) {
+    const authenticated = await authenticate(parsed.data.username, parsed.data.password);
+    if (!authenticated) {
       return reply.code(401).send({ error: "Invalid credentials" });
     }
+    const { tokenVersion, ...user } = authenticated;
     const token = app.jwt.sign(
       {
         id: user.id,
         sub: user.id,
         username: user.username,
         role: user.role,
+        ver: tokenVersion,
       },
       { expiresIn: sessionTtlSeconds },
     );

@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeEach, vi } from "vitest";
 import { hashPassword } from "../lib/password.js";
+import { bumpTokenVersion } from "../services/userService.js";
 
 // In-memory mock for prisma. No real DB.
 type UserRow = {
@@ -9,6 +10,7 @@ type UserRow = {
   passwordHash: string;
   role: "ADMIN" | "OPERATOR" | "VIEWER";
   active: boolean;
+  tokenVersion: number;
   createdAt: Date;
   updatedAt: Date;
 };
@@ -67,6 +69,7 @@ vi.mock("../db.js", () => {
           updatedAt: now,
           active: data.active ?? true,
           ...data,
+          tokenVersion: data.tokenVersion ?? 0,
         };
         store.users.push(row);
         return row;
@@ -75,7 +78,11 @@ vi.mock("../db.js", () => {
         if (failures.update) throw failures.update;
         const idx = store.users.findIndex((u) => u.id === where.id);
         if (idx < 0) throw prismaError("P2025");
-        store.users[idx] = { ...store.users[idx], ...data, updatedAt: new Date() };
+        const patch = { ...data };
+        if (patch.tokenVersion && typeof patch.tokenVersion === "object" && typeof patch.tokenVersion.increment === "number") {
+          patch.tokenVersion = (store.users[idx].tokenVersion ?? 0) + patch.tokenVersion.increment;
+        }
+        store.users[idx] = { ...store.users[idx], ...patch, updatedAt: new Date() };
         return store.users[idx];
       },
       delete: async ({ where }: any) => {
@@ -103,6 +110,7 @@ async function seedAdmin(): Promise<UserRow> {
     passwordHash: await hashPassword("admin123"),
     role: "ADMIN",
     active: true,
+    tokenVersion: 0,
     createdAt: new Date(),
     updatedAt: new Date(),
   };
@@ -118,6 +126,7 @@ async function seedViewer(): Promise<UserRow> {
     passwordHash: await hashPassword("viewer123"),
     role: "VIEWER",
     active: true,
+    tokenVersion: 0,
     createdAt: new Date(),
     updatedAt: new Date(),
   };
@@ -158,6 +167,7 @@ describe("auth", () => {
     expect(body.user.username).toBe("admin");
     expect(body.user.role).toBe("ADMIN");
     expect(body.user).not.toHaveProperty("passwordHash");
+    expect(body.user).not.toHaveProperty("tokenVersion");
 
     const me = await app.inject({
       method: "GET",
@@ -168,6 +178,71 @@ describe("auth", () => {
     const meBody = me.json();
     expect(meBody.user.username).toBe("admin");
     expect(meBody.user).not.toHaveProperty("passwordHash");
+    await app.close();
+  });
+
+  it("rechaza un JWT emitido antes de subir tokenVersion", async () => {
+    const admin = await seedAdmin();
+    const buildApp = await getBuildApp();
+    const app = await buildApp();
+    const loginRes = await login(app, "admin", "admin123");
+    expect(loginRes.statusCode).toBe(200);
+    const tokenVersionBefore = store.users.find((u) => u.id === admin.id)?.tokenVersion ?? 0;
+
+    await bumpTokenVersion(admin.id);
+
+    const res = await app.inject({
+      method: "GET",
+      url: "/api/auth/me",
+      headers: { cookie: cookieFrom(loginRes) },
+    });
+    expect(res.statusCode).toBe(401);
+    expect(res.json()).toEqual({ error: "Unauthorized" });
+    expect(store.users.find((u) => u.id === admin.id)?.tokenVersion).toBe(tokenVersionBefore + 1);
+    await app.close();
+  });
+
+  it("invalidates existing sessions when password, role or active changes", async () => {
+    await seedAdmin();
+    const buildApp = await getBuildApp();
+    const app = await buildApp();
+    const adminLogin = await login(app, "admin", "admin123");
+    const adminHeaders = { cookie: cookieFrom(adminLogin) };
+    const created = await app.inject({
+      method: "POST",
+      url: "/api/users",
+      headers: adminHeaders,
+      payload: { name: "Operator", username: "operator", password: "secret123", role: "OPERATOR" },
+    });
+    expect(created.statusCode).toBe(201);
+    const operatorId = created.json().user.id;
+
+    const session = async () => cookieFrom(await login(app, "operator", "secret123"));
+    const me = async (cookie: string) =>
+      app.inject({ method: "GET", url: "/api/auth/me", headers: { cookie } });
+    const patch = (payload: Record<string, unknown>) =>
+      app.inject({ method: "PATCH", url: `/api/users/${operatorId}`, headers: adminHeaders, payload });
+
+    let cookie = await session();
+    expect((await me(cookie)).statusCode).toBe(200);
+
+    // Un cambio inocuo no debe desloguear al usuario.
+    expect((await patch({ name: "Renamed" })).statusCode).toBe(200);
+    expect((await me(cookie)).statusCode).toBe(200);
+
+    expect((await patch({ password: "newsecret123" })).statusCode).toBe(200);
+    expect((await me(cookie)).statusCode).toBe(401);
+
+    const loginWithNewPassword = await login(app, "operator", "newsecret123");
+    expect(loginWithNewPassword.statusCode).toBe(200);
+    cookie = cookieFrom(loginWithNewPassword);
+    expect((await me(cookie)).statusCode).toBe(200);
+
+    expect((await patch({ role: "VIEWER" })).statusCode).toBe(200);
+    expect((await me(cookie)).statusCode).toBe(401);
+
+    expect((await patch({ active: false })).statusCode).toBe(200);
+    expect((await login(app, "operator", "newsecret123")).statusCode).toBe(401);
     await app.close();
   });
 
