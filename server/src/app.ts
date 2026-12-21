@@ -15,9 +15,11 @@ import { syncRoutes } from "./routes/sync.js";
 import { eventRoutes } from "./routes/events.js";
 import { quarantineRoutes } from "./routes/quarantine.js";
 import { auditRoutes } from "./routes/audit.js";
+import { loadClassificationMap } from "./integrations/hikvision/mapper.js";
 
 export async function buildApp(options: { staticRoot?: string } = {}) {
   const app = Fastify({ logger: false, trustProxy: env.TRUST_PROXY });
+  loadClassificationMap();
 
   await app.register(authPlugin);
 

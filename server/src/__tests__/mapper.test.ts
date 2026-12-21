@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { mapDesiredState } from "../integrations/hikvision/mapper.js";
 
 const person = { employeeNo: "EMP123", firstName: "Ana", lastName: "Lopez", active: true };
@@ -25,5 +25,40 @@ describe("desired device state mapper", () => {
     expect(mapped.cards).toEqual([]);
     expect(mapped.access).toBeNull();
     expect(mapped.revokeCards).toEqual(c.map((card) => card.cardNoNormalized));
+  });
+});
+
+afterEach(() => {
+  vi.unstubAllEnvs();
+  vi.restoreAllMocks();
+  vi.resetModules();
+});
+
+describe("event classification loader", () => {
+  it("returns UNKNOWN when no map is configured", async () => {
+    vi.resetModules();
+    const { loadClassificationMap, classifyEvent } = await import("../integrations/hikvision/mapper.js");
+    expect(loadClassificationMap()).toBeInstanceOf(Map);
+    expect(classifyEvent(1, 2)).toBe("UNKNOWN");
+  });
+
+  it("loads a configured classification map from env", async () => {
+    vi.stubEnv("EVENT_CLASSIFICATION_MAP", '{"1.2":"GRANTED"}');
+    vi.resetModules();
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const { loadClassificationMap, classifyEvent } = await import("../integrations/hikvision/mapper.js");
+    expect(loadClassificationMap().get("1.2")).toBe("GRANTED");
+    expect(classifyEvent(1, 2)).toBe("GRANTED");
+    expect(warn).not.toHaveBeenCalled();
+  });
+
+  it("warns and falls back to an empty map when env JSON is invalid", async () => {
+    vi.stubEnv("EVENT_CLASSIFICATION_MAP", '{"1.2":"BROKEN"}');
+    vi.resetModules();
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const { loadClassificationMap, classifyEvent } = await import("../integrations/hikvision/mapper.js");
+    expect(loadClassificationMap().size).toBe(0);
+    expect(classifyEvent(1, 2)).toBe("UNKNOWN");
+    expect(warn).toHaveBeenCalledOnce();
   });
 });

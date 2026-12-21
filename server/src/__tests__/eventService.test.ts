@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const { db, fetchEvents, clientForDevice } = vi.hoisted(() => ({
   db: {
@@ -43,12 +43,17 @@ beforeEach(() => {
   });
 });
 
+afterEach(() => {
+  vi.unstubAllEnvs();
+  vi.resetModules();
+});
+
 describe("event ingestion", () => {
   it("deduplicates normalized events and links the matching person", async () => {
     await ingestEvents("device-1", [event, { ...event, cardNo: "AA-BB" }]);
     const [first, second] = db.accessEvent.upsert.mock.calls.map(([args]) => args);
     expect(first.where.dedupeKey).toBe(second.where.dedupeKey);
-    expect(first.create).toMatchObject({ cardNo: "AABB", personId: "person-1", result: "UNKNOWN", eventType: "5", eventCode: "1", rawPayload: event });
+    expect(first.create).toMatchObject({ cardNo: "AABB", personId: "person-1", result: "UNKNOWN", eventType: "UNKNOWN", eventCode: "1", rawPayload: event });
     expect(first.update).toEqual({});
   });
 
@@ -84,6 +89,24 @@ describe("event ingestion", () => {
     expect(db.eventQuarantine.upsert).toHaveBeenCalledTimes(2);
     expect(db.eventQuarantine.upsert.mock.calls[1][0].create.rawPayload).toBe("bad");
     expect(db.accessEvent.upsert).toHaveBeenCalledTimes(1);
+  });
+
+  it("classifies events using the configured major.minor map", async () => {
+    vi.stubEnv("EVENT_CLASSIFICATION_MAP", '{"5.1":"GRANTED"}');
+    vi.resetModules();
+    const { loadClassificationMap } = await import("../integrations/hikvision/mapper.js");
+    loadClassificationMap();
+    const { ingestEvents: reloadedIngestEvents } = await import("../services/eventService.js");
+    await reloadedIngestEvents("device-1", [event]);
+    expect(db.accessEvent.upsert.mock.calls[0][0].create.eventType).toBe("GRANTED");
+  });
+
+  it("applies the configured device timezone offset when building eventTime", async () => {
+    vi.stubEnv("DEVICE_EVENT_TIMEZONE_OFFSET_MINUTES", "180");
+    vi.resetModules();
+    const { ingestEvents: reloadedIngestEvents } = await import("../services/eventService.js");
+    await reloadedIngestEvents("device-1", [{ ...event, time: "2026-01-01T00:00:00" }]);
+    expect(db.accessEvent.upsert.mock.calls[0][0].create.eventTime).toEqual(new Date("2025-12-31T21:00:00.000Z"));
   });
 
   it("does not collapse distinct invalid card values in otherwise identical events", async () => {

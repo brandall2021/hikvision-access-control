@@ -1,8 +1,40 @@
+import { z } from "zod";
+import { env } from "../../env.js";
+import type { AccessEventResult } from "@prisma/client";
+
 // These shapes are provisional internal intents, not verified firmware payloads.
 export type UserIntent = { employeeNo: string; name: string; userType: "normal"; Valid: { enable: boolean } };
 export type CardIntent = { employeeNo: string; cardNo: string; cardType: "normalCard" };
 export type WindowIntent = { dayOfWeek: number; startTime: string; endTime: string };
 export type AccessIntent = { employeeNo: string; windows: WindowIntent[] };
+
+const AccessEventResultSchema = z.enum(["GRANTED", "DENIED", "ALARM", "UNKNOWN"]);
+const ClassificationMapSchema = z.record(z.string().regex(/^\d+\.\d+$/), AccessEventResultSchema);
+
+let classificationMap = new Map<string, AccessEventResult>();
+
+export function loadClassificationMap() {
+  const raw = env.EVENT_CLASSIFICATION_MAP;
+  if (!raw) {
+    classificationMap = new Map();
+    return classificationMap;
+  }
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    const validated = ClassificationMapSchema.parse(parsed);
+    classificationMap = new Map(Object.entries(validated));
+    return classificationMap;
+  } catch {
+    console.warn("[hikvision] Invalid EVENT_CLASSIFICATION_MAP, using empty classification map.");
+    classificationMap = new Map();
+    return classificationMap;
+  }
+}
+
+export function classifyEvent(major: number, minor: number): AccessEventResult {
+  if (!Number.isFinite(major) || !Number.isFinite(minor)) return "UNKNOWN";
+  return classificationMap.get(`${major}.${minor}`) ?? "UNKNOWN";
+}
 
 export function mapDesiredState(
   person: { employeeNo: string; firstName: string; lastName: string; active: boolean },

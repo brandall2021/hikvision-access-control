@@ -1,13 +1,19 @@
 import { createHash, randomUUID } from "node:crypto";
 import { Prisma, type AccessEventResult } from "@prisma/client";
+import { env } from "../env.js";
 import { prisma } from "../db.js";
 import { isValidCardNo, normalizeCardNo } from "../lib/card.js";
 import { clientForDevice } from "./deviceService.js";
 import { fetchAcsEvents } from "../integrations/hikvision/hikvisionApi.js";
+import { classifyEvent } from "../integrations/hikvision/mapper.js";
 import { OverflowJsonNumber } from "../integrations/hikvision/jsonNumbers.js";
 
 type EventFilters = { from?: Date; to?: Date; deviceId?: string; personId?: string; result?: AccessEventResult; q?: string; page: number; pageSize: number };
 const text = (value: unknown): string | null => typeof value === "string" && value.trim() ? value.trim() : typeof value === "number" && Number.isFinite(value) ? String(value) : null;
+const deviceTimestampToDate = (timestamp: string, offsetMinutes: number) => {
+  const parsed = new Date(/(?:[zZ]|[+-]\d{2}:\d{2})$/.test(timestamp) ? timestamp : `${timestamp}Z`);
+  return new Date(parsed.getTime() - offsetMinutes * 60_000);
+};
 
 function stableJson(value: unknown): string {
   type Part = { value: unknown } | { token: string };
@@ -125,7 +131,9 @@ export async function ingestEvents(deviceId: string, rawEvents: unknown[]) {
       continue;
     }
     const timestamp = text(raw.time);
-    const eventTime = timestamp ? new Date(timestamp) : new Date(NaN);
+    const eventTime = timestamp ? deviceTimestampToDate(timestamp, env.DEVICE_EVENT_TIMEZONE_OFFSET_MINUTES) : new Date(NaN);
+    // Not verified against hardware; applies the configured device offset when
+    // converting the device-local timestamp to UTC.
     if (!timestamp || !Number.isFinite(eventTime.getTime())) {
       const dedupeKey = createHash("sha256").update(JSON.stringify(deviceId)).update(stableJson(raw)).digest("hex");
       await prisma.eventQuarantine.upsert({
@@ -150,7 +158,7 @@ export async function ingestEvents(deviceId: string, rawEvents: unknown[]) {
       where: { dedupeKey }, update: {},
       create: {
         deviceId, personId: card?.personId ?? null, cardNo, eventTime,
-        eventType: major ?? "UNKNOWN", eventCode: minor, door: text(raw.doorNo),
+        eventType: classifyEvent(Number(major), Number(minor)), eventCode: minor, door: text(raw.doorNo),
         verifyMode: text(raw.verifyMode), result: "UNKNOWN",
         rawPayload: raw as Prisma.InputJsonObject, dedupeKey,
       },
