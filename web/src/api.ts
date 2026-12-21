@@ -11,6 +11,8 @@ export type Sync = { personId: string; deviceId: string; status: "PENDING" | "ER
 export type AuditActor = { id: string; username: string; name: string } | null;
 export type AuditItem = { id: string; actorUserId: string | null; actorUser: AuditActor; action: string; entity: string; entityId: string | null; detail: unknown; createdAt: string };
 export type AuditPage = { items: AuditItem[]; meta: { page: number; pageSize: number; total: number } };
+export type Notification = { id: string; type: string; title: string; body: string; entityType: string | null; entityId: string | null; read: boolean; createdAt: string };
+export type NotificationPage = { items: Notification[]; meta: { page: number; pageSize: number; total: number }; unreadCount: number };
 
 export class ApiError extends Error {
   constructor(message: string, public status: number) { super(message); }
@@ -51,4 +53,7 @@ export const api = {
   summary: () => request<{ total: number }>("/api/events/summary"),
   users: () => request<{ users: User[] }>("/api/users"),
   audit: (params: URLSearchParams) => request<AuditPage>(`/api/audit?${params}`),
+  notifications: (params: URLSearchParams) => request<NotificationPage>(`/api/notifications?${params}`),
+  notificationRead: (id: string) => write<{ ok: boolean }>(`/api/notifications/${id}/read`, "POST"),
+  notificationReadAll: () => write<{ ok: boolean; updated: number }>("/api/notifications/read-all", "POST"),
 };

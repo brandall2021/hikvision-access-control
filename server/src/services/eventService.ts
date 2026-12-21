@@ -7,6 +7,7 @@ import { clientForDevice } from "./deviceService.js";
 import { fetchAcsEvents } from "../integrations/hikvision/hikvisionApi.js";
 import { classifyEvent } from "../integrations/hikvision/mapper.js";
 import { OverflowJsonNumber } from "../integrations/hikvision/jsonNumbers.js";
+import { notifyQuarantineCreated } from "./notificationService.js";
 
 type EventFilters = { from?: Date; to?: Date; deviceId?: string; personId?: string; result?: AccessEventResult; q?: string; page: number; pageSize: number };
 const text = (value: unknown): string | null => typeof value === "string" && value.trim() ? value.trim() : typeof value === "number" && Number.isFinite(value) ? String(value) : null;
@@ -115,19 +116,21 @@ export async function ingestEvents(deviceId: string, rawEvents: unknown[]) {
       const encoding = hasNonFinite ? "tagged-json-v1" : "canonical-json-text";
       const json = hasNonFinite ? taggedJson(item) : stableJson(item);
       const dedupeKey = createHash("sha256").update(JSON.stringify(deviceId)).update(hasNonFinite ? "tagged-json-v1:" : "").update(json).digest("hex");
-      await prisma.eventQuarantine.upsert({
+      const quarantine = await prisma.eventQuarantine.upsert({
         where: { dedupeKey }, update: {},
         create: { deviceId, dedupeKey, error: unsafeReason, rawPayload: { encoding, json } },
       });
+      await notifyQuarantineCreated({ deviceId, timestamp: quarantine.createdAt });
       continue;
     }
     const raw = item && typeof item === "object" && !Array.isArray(item) ? item as Record<string, unknown> : null;
     if (!raw) {
       const dedupeKey = createHash("sha256").update(JSON.stringify(deviceId)).update(stableJson(item)).digest("hex");
-      await prisma.eventQuarantine.upsert({
+      const quarantine = await prisma.eventQuarantine.upsert({
         where: { dedupeKey }, update: {},
         create: { deviceId, dedupeKey, error: "Invalid event record", rawPayload: item === null ? Prisma.JsonNull : item as Prisma.InputJsonValue },
       });
+      await notifyQuarantineCreated({ deviceId, timestamp: quarantine.createdAt });
       continue;
     }
     const timestamp = text(raw.time);
@@ -136,10 +139,11 @@ export async function ingestEvents(deviceId: string, rawEvents: unknown[]) {
     // converting the device-local timestamp to UTC.
     if (!timestamp || !Number.isFinite(eventTime.getTime())) {
       const dedupeKey = createHash("sha256").update(JSON.stringify(deviceId)).update(stableJson(raw)).digest("hex");
-      await prisma.eventQuarantine.upsert({
+      const quarantine = await prisma.eventQuarantine.upsert({
         where: { dedupeKey }, update: {},
         create: { deviceId, dedupeKey, error: "Invalid event timestamp", rawPayload: raw as Prisma.InputJsonObject },
       });
+      await notifyQuarantineCreated({ deviceId, timestamp: quarantine.createdAt });
       continue;
     }
     const inputCard = text(raw.cardNo);

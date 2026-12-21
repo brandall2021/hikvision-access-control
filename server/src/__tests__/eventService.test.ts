@@ -6,6 +6,8 @@ const { db, fetchEvents, clientForDevice } = vi.hoisted(() => ({
     card: { findUnique: vi.fn() },
     accessEvent: { upsert: vi.fn(), findMany: vi.fn(), count: vi.fn(), groupBy: vi.fn(), deleteMany: vi.fn() },
     eventQuarantine: { upsert: vi.fn(), findMany: vi.fn(), count: vi.fn(), deleteMany: vi.fn() },
+    user: { findMany: vi.fn() },
+    notification: { create: vi.fn(), findFirst: vi.fn(), updateMany: vi.fn(), findMany: vi.fn(), count: vi.fn() },
     $queryRaw: vi.fn(),
     $queryRawUnsafe: vi.fn(),
     $transaction: vi.fn(),
@@ -34,6 +36,10 @@ beforeEach(() => {
   db.eventQuarantine.findMany.mockResolvedValue([]);
   db.eventQuarantine.count.mockResolvedValue(0);
   db.eventQuarantine.deleteMany.mockResolvedValue({ count: 0 });
+  db.user.findMany.mockResolvedValue([]);
+  db.notification.create.mockResolvedValue({});
+  db.notification.findFirst.mockResolvedValue(null);
+  db.notification.updateMany.mockResolvedValue({ count: 0 });
   db.$queryRaw.mockResolvedValue([{ acquired: true }]);
   db.$queryRawUnsafe.mockImplementation(async (sql: string) => {
     if (sql.includes("pg_try_advisory_lock")) return [{ acquired: true }];

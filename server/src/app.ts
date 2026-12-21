@@ -15,6 +15,7 @@ import { syncRoutes } from "./routes/sync.js";
 import { eventRoutes } from "./routes/events.js";
 import { quarantineRoutes } from "./routes/quarantine.js";
 import { auditRoutes } from "./routes/audit.js";
+import { notificationRoutes } from "./routes/notifications.js";
 import { loadClassificationMap } from "./integrations/hikvision/mapper.js";
 
 export async function buildApp(options: { staticRoot?: string } = {}) {
@@ -37,6 +38,7 @@ export async function buildApp(options: { staticRoot?: string } = {}) {
   await app.register(eventRoutes);
   await app.register(quarantineRoutes);
   await app.register(auditRoutes);
+  await app.register(notificationRoutes);
 
   if (env.NODE_ENV === "production") {
     const root = options.staticRoot ?? fileURLToPath(new URL("../../web/dist/", import.meta.url));

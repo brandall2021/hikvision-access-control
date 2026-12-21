@@ -3,6 +3,7 @@ import { prisma } from "../db.js";
 import { mapDesiredState } from "../integrations/hikvision/mapper.js";
 import { applyAccess, revokeCard, unlinkAccess, upsertCard, upsertUser } from "../integrations/hikvision/hikvisionApi.js";
 import { clientForDevice } from "./deviceService.js";
+import { notifySyncError } from "./notificationService.js";
 
 export type SyncResult = { personId: string; deviceId: string; status: "SYNCED" | "ERROR"; error?: string };
 const safeError = "Device synchronization failed; verify device configuration and firmware support";
@@ -48,11 +49,13 @@ export async function syncPersonToDevice(personId: string, deviceId: string): Pr
           where: { personId_deviceId: { personId, deviceId } },
           data: { status: "ERROR", lastError: safeError, payloadHash: null },
         });
+        await notifySyncError({ personId, deviceId });
         return { personId, deviceId, status: "ERROR" as const, error: safeError };
       }
     }, { timeout: 120000 });
   } catch {
     // The committed PENDING marker remains if the transaction cannot commit.
+    await notifySyncError({ personId, deviceId });
     return { personId, deviceId, status: "ERROR", error: safeError };
   }
 }

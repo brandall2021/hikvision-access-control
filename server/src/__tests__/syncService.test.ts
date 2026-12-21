@@ -6,6 +6,8 @@ const { db, api } = vi.hoisted(() => {
     person: { findUnique: vi.fn(), findMany: vi.fn() },
     device: { findUnique: vi.fn() },
     accessRule: { findMany: vi.fn() },
+    user: { findMany: vi.fn() },
+    notification: { create: vi.fn(), findFirst: vi.fn(), updateMany: vi.fn(), findMany: vi.fn(), count: vi.fn() },
     $queryRaw: vi.fn(),
     $transaction: vi.fn(),
   };
@@ -28,6 +30,10 @@ beforeEach(() => {
   db.$transaction.mockImplementation(async (fn) => fn(db));
   db.person.findUnique.mockResolvedValue(structuredClone(originalPerson));
   db.device.findUnique.mockResolvedValue({ id: "device", enabled: true });
+  db.user.findMany.mockResolvedValue([]);
+  db.notification.create.mockResolvedValue({});
+  db.notification.findFirst.mockResolvedValue(null);
+  db.notification.updateMany.mockResolvedValue({ count: 0 });
 });
 
 describe("syncPersonToDevice", () => {
