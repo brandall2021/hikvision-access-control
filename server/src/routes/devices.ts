@@ -5,7 +5,7 @@ import { createDevice, deleteDevice, findDevice, listDevices, testConnection, up
 const body = z.object({
   name: z.string().trim().min(1),
   location: z.string().trim().nullable().optional(),
-  ip: z.string().ip(),
+  ip: z.union([z.ipv4(), z.ipv6()]),
   port: z.number().int().min(1).max(65535).optional(),
   protocol: z.enum(["HTTP", "HTTPS"]).optional(),
   username: z.string().min(1),

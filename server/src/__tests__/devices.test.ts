@@ -56,6 +56,22 @@ async function setup() {
 }
 
 describe("devices", () => {
+  it("accepts IPv4 and IPv6 device addresses and rejects invalid addresses", async () => {
+    const { app, headers } = await setup();
+    for (const ip of ["192.0.2.10", "2001:db8::1"]) {
+      const response = await app.inject({ method: "POST", url: "/api/devices", headers, payload: { ...payload, ip } });
+      expect(response.statusCode).toBe(201);
+      expect(response.json().device.ip).toBe(ip);
+    }
+    for (const ip of ["example.com", "999.0.2.1", "2001:db8:::1"]) {
+      const response = await app.inject({ method: "POST", url: "/api/devices", headers, payload: { ...payload, ip } });
+      expect(response.statusCode).toBe(400);
+    }
+    expect((await app.inject({ method: "PATCH", url: `/api/devices/${id}`, headers, payload: { ip: "2001:db8::2" } })).statusCode).toBe(200);
+    expect((await app.inject({ method: "PATCH", url: `/api/devices/${id}`, headers, payload: { ip: "invalid" } })).statusCode).toBe(400);
+    await app.close();
+  });
+
   it("encrypts credentials on creation and never returns them on create, list, or update", async () => {
     const { app, headers } = await setup();
     const created = await app.inject({ method: "POST", url: "/api/devices", headers, payload });
