@@ -1,0 +1,10 @@
+.git
+.superpowers
+node_modules
+server/node_modules
+web/node_modules
+server/dist
+web/dist
+**/.DS_Store
+**/*.log
+coverage
