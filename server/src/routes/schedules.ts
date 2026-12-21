@@ -1,6 +1,7 @@
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 import { createSchedule, DEFAULT_SCHEDULE_NAME, deleteSchedule, getSchedule, listSchedules, updateSchedule } from "../services/accessService.js";
+import { recordAudit } from "../services/auditService.js";
 
 const time = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/);
 const windowSchema = z.object({
@@ -33,7 +34,9 @@ export async function scheduleRoutes(app: FastifyInstance) {
     const body = scheduleBody.safeParse(request.body);
     if (!body.success || body.data.name === DEFAULT_SCHEDULE_NAME) return reply.code(400).send({ error: "Invalid request" });
     try {
-      return reply.code(201).send({ schedule: await createSchedule(body.data) });
+      const schedule = await createSchedule(body.data);
+      await recordAudit({ actorId: request.currentUser?.id ?? null, action: "schedule.create", entity: "AccessSchedule", entityId: schedule.id, detail: { name: schedule.name } });
+      return reply.code(201).send({ schedule });
     } catch (error) {
       if (code(error) === "P2002") return reply.code(409).send({ error: "Schedule name already exists" });
       throw error;
@@ -47,7 +50,9 @@ export async function scheduleRoutes(app: FastifyInstance) {
     if (!existing) return reply.code(404).send({ error: "Schedule not found" });
     if (existing.name === DEFAULT_SCHEDULE_NAME) return reply.code(409).send({ error: "Default schedule cannot be changed" });
     try {
-      return { schedule: await updateSchedule(params.data.id, body.data) };
+      const schedule = await updateSchedule(params.data.id, body.data);
+      await recordAudit({ actorId: request.currentUser?.id ?? null, action: "schedule.update", entity: "AccessSchedule", entityId: schedule.id, detail: { name: schedule.name } });
+      return { schedule };
     } catch (error) {
       if (code(error) === "P2002") return reply.code(409).send({ error: "Schedule name already exists" });
       if (code(error) === "P2025") return reply.code(404).send({ error: "Schedule not found" });
@@ -62,6 +67,7 @@ export async function scheduleRoutes(app: FastifyInstance) {
     if (existing.name === DEFAULT_SCHEDULE_NAME) return reply.code(409).send({ error: "Default schedule cannot be deleted" });
     try {
       await deleteSchedule(params.data.id);
+      await recordAudit({ actorId: request.currentUser?.id ?? null, action: "schedule.delete", entity: "AccessSchedule", entityId: params.data.id, detail: { name: existing.name } });
       return { ok: true };
     } catch (error) {
       if (code(error) === "P2003") return reply.code(409).send({ error: "Schedule is in use" });

@@ -1,6 +1,7 @@
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 import { createDevice, deleteDevice, findDevice, listDevices, testConnection, updateDevice } from "../services/deviceService.js";
+import { recordAudit } from "../services/auditService.js";
 
 const body = z.object({
   name: z.string().trim().min(1),
@@ -31,7 +32,9 @@ export async function deviceRoutes(app: FastifyInstance) {
   app.post("/api/devices", { preHandler: app.requireRole("ADMIN") }, async (request, reply) => {
     const parsed = body.safeParse(request.body);
     if (!parsed.success) return reply.code(400).send({ error: "Invalid request" });
-    return reply.code(201).send({ device: await createDevice(parsed.data) });
+    const device = await createDevice(parsed.data);
+    await recordAudit({ actorId: request.currentUser?.id ?? null, action: "device.create", entity: "Device", entityId: device.id, detail: { name: device.name, ip: device.ip, port: device.port, protocol: device.protocol, enabled: device.enabled } });
+    return reply.code(201).send({ device });
   });
   app.patch("/api/devices/:id", { preHandler: app.requireRole("ADMIN") }, async (request, reply) => {
     const params = idParams.safeParse(request.params);
@@ -39,7 +42,14 @@ export async function deviceRoutes(app: FastifyInstance) {
     const parsed = body.partial().safeParse(request.body);
     if (!parsed.success || !Object.keys(parsed.data).length) return reply.code(400).send({ error: "Invalid request" });
     try {
-      return { device: await updateDevice(params.data.id, parsed.data) };
+      const device = await updateDevice(params.data.id, parsed.data);
+      const detail: Record<string, unknown> = {};
+      for (const [key, value] of Object.entries(parsed.data)) {
+        if (key === "password") detail.passwordChanged = true;
+        else detail[key] = value as unknown;
+      }
+      await recordAudit({ actorId: request.currentUser?.id ?? null, action: "device.update", entity: "Device", entityId: device.id, detail });
+      return { device };
     } catch (error) {
       if (isNotFound(error)) return reply.code(404).send({ error: "Device not found" });
       throw error;
@@ -50,6 +60,7 @@ export async function deviceRoutes(app: FastifyInstance) {
     if (!params.success) return reply.code(400).send({ error: "Invalid id" });
     try {
       await deleteDevice(params.data.id);
+      await recordAudit({ actorId: request.currentUser?.id ?? null, action: "device.delete", entity: "Device", entityId: params.data.id, detail: {} });
       return { ok: true };
     } catch (error) {
       if (isNotFound(error)) return reply.code(404).send({ error: "Device not found" });
@@ -61,7 +72,9 @@ export async function deviceRoutes(app: FastifyInstance) {
     if (!params.success) return reply.code(400).send({ error: "Invalid id" });
     try {
       const result = await testConnection(params.data.id);
-      return result ?? reply.code(404).send({ error: "Device not found" });
+      if (!result) return reply.code(404).send({ error: "Device not found" });
+      await recordAudit({ actorId: request.currentUser?.id ?? null, action: "device.test_connection", entity: "Device", entityId: params.data.id, detail: { ok: result.ok, ...(result.ok ? {} : { error: result.error }) } });
+      return result;
     } catch (error) {
       if (isNotFound(error)) return reply.code(404).send({ error: "Device not found" });
       throw error;

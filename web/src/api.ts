@@ -8,6 +8,9 @@ export type Person = { id: string; firstName: string; lastName: string; document
 export type Event = { id: string; eventTime: string; device: { name: string }; person: { firstName: string; lastName: string } | null; cardNo: string | null };
 export type EventPage = { events: Event[]; total: number; page: number; pageSize: number };
 export type Sync = { personId: string; deviceId: string; status: "PENDING" | "ERROR"; lastSyncAt: string | null; lastError: string | null };
+export type AuditActor = { id: string; username: string; name: string } | null;
+export type AuditItem = { id: string; actorUserId: string | null; actorUser: AuditActor; action: string; entity: string; entityId: string | null; detail: unknown; createdAt: string };
+export type AuditPage = { items: AuditItem[]; meta: { page: number; pageSize: number; total: number } };
 
 export class ApiError extends Error {
   constructor(message: string, public status: number) { super(message); }
@@ -47,4 +50,5 @@ export const api = {
   events: (params: URLSearchParams) => request<EventPage>(`/api/events?${params}`),
   summary: () => request<{ total: number }>("/api/events/summary"),
   users: () => request<{ users: User[] }>("/api/users"),
+  audit: (params: URLSearchParams) => request<AuditPage>(`/api/audit?${params}`),
 };

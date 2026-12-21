@@ -13,9 +13,10 @@ import { scheduleRoutes } from "./routes/schedules.js";
 import { accessRoutes } from "./routes/access.js";
 import { syncRoutes } from "./routes/sync.js";
 import { eventRoutes } from "./routes/events.js";
+import { auditRoutes } from "./routes/audit.js";
 
 export async function buildApp(options: { staticRoot?: string } = {}) {
-  const app = Fastify({ logger: false });
+  const app = Fastify({ logger: false, trustProxy: env.TRUST_PROXY });
 
   await app.register(authPlugin);
 
@@ -31,6 +32,7 @@ export async function buildApp(options: { staticRoot?: string } = {}) {
   await app.register(accessRoutes);
   await app.register(syncRoutes);
   await app.register(eventRoutes);
+  await app.register(auditRoutes);
 
   if (env.NODE_ENV === "production") {
     const root = options.staticRoot ?? fileURLToPath(new URL("../../web/dist/", import.meta.url));

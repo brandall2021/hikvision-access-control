@@ -1,6 +1,7 @@
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 import { createUser, deleteUser, listUsers, updateUser } from "../services/userService.js";
+import { recordAudit } from "../services/auditService.js";
 
 const RoleSchema = z.enum(["ADMIN", "OPERATOR", "VIEWER"]);
 
@@ -49,6 +50,7 @@ export async function userRoutes(app: FastifyInstance) {
       }
       try {
         const user = await createUser(parsed.data);
+        await recordAudit({ actorId: request.currentUser?.id ?? null, action: "user.create", entity: "User", entityId: user.id, detail: { username: user.username, role: user.role, active: user.active } });
         return reply.code(201).send({ user });
       } catch (err) {
         if (isUniqueViolation(err)) {
@@ -83,6 +85,13 @@ export async function userRoutes(app: FastifyInstance) {
       }
       try {
         const user = await updateUser(params.data.id, parsed.data);
+        const detail: Record<string, unknown> = {};
+        if (parsed.data.name !== undefined) detail.name = parsed.data.name;
+        if (parsed.data.username !== undefined) detail.username = parsed.data.username;
+        if (parsed.data.role !== undefined) detail.role = parsed.data.role;
+        if (parsed.data.active !== undefined) detail.active = parsed.data.active;
+        if (parsed.data.password !== undefined) detail.passwordChanged = true;
+        await recordAudit({ actorId: request.currentUser?.id ?? null, action: "user.update", entity: "User", entityId: user.id, detail });
         return reply.send({ user });
       } catch (err) {
         if (isUniqueViolation(err)) {
@@ -107,6 +116,7 @@ export async function userRoutes(app: FastifyInstance) {
       }
       try {
         await deleteUser(params.data.id);
+        await recordAudit({ actorId: request.currentUser?.id ?? null, action: "user.delete", entity: "User", entityId: params.data.id, detail: {} });
         return reply.send({ ok: true });
       } catch (err) {
         if (isNotFound(err)) {

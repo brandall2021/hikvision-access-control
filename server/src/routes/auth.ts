@@ -1,7 +1,8 @@
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 import { env } from "../env.js";
-import { authenticate } from "../services/userService.js";
+import { authenticate, findAuthUserById } from "../services/userService.js";
+import { recordAudit } from "../services/auditService.js";
 
 const sessionTtlSeconds = 8 * 60 * 60;
 const sessionCookieSecure = env.NODE_ENV === "production";
@@ -25,6 +26,7 @@ export async function authRoutes(app: FastifyInstance) {
     }
     const authenticated = await authenticate(parsed.data.username, parsed.data.password);
     if (!authenticated) {
+      await recordAudit({ actorId: null, action: "auth.login.failed", entity: "User", detail: { username: parsed.data.username } });
       return reply.code(401).send({ error: "Invalid credentials" });
     }
     const { tokenVersion, ...user } = authenticated;
@@ -42,13 +44,25 @@ export async function authRoutes(app: FastifyInstance) {
       ...sessionCookieOptions,
       maxAge: sessionTtlSeconds,
     });
+    await recordAudit({ actorId: user.id, action: "auth.login", entity: "User", entityId: user.id, detail: { username: user.username } });
     return reply.send({ user });
   });
 
   app.post(
     "/api/auth/logout",
-    async (_request, reply) => {
+    async (request, reply) => {
+      let actorId: string | null = null;
+      try {
+        await request.jwtVerify();
+        const user = await findAuthUserById(request.user.id);
+        if (user && user.active && (request.user.ver ?? 0) === (user.tokenVersion ?? 0)) {
+          actorId = user.id;
+        }
+      } catch {
+        // Logout is idempotent: even an expired or missing session should clear the cookie.
+      }
       reply.clearCookie("session", sessionCookieOptions);
+      await recordAudit({ actorId, action: "auth.logout", entity: "User", entityId: actorId, detail: {} });
       return reply.send({ ok: true });
     },
   );

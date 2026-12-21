@@ -21,6 +21,7 @@ function open(path: string, role: "ADMIN" | "VIEWER") {
     else if (url === "/api/schedules") data = { schedules: [{ id: "schedule-1", name: "Mañana", windows: [{ dayOfWeek: 1, startTime: "08:00", endTime: "12:00" }] }] };
     else if (url === "/api/events/summary") data = { total: 1, counts: { UNKNOWN: 1, GRANTED: 0, DENIED: 0, ALARM: 0 } };
     else if (url.startsWith("/api/events")) data = { events: [{ id: "event-1", deviceId: device.id, personId: null, cardNo: null, eventTime: "2025-01-01T12:00:00.000Z", eventType: "1", eventCode: "2", door: null, verifyMode: null, result: "UNKNOWN", createdAt: "", device: { id: device.id, name: device.name, location: null }, person: null }], total: 1, page: 1, pageSize: 50 };
+    else if (url.startsWith("/api/audit")) data = { items: [{ id: "audit-1", actorUserId: "user-1", actorUser: { id: "user-1", username: "ana", name: "Ana" }, action: "user.update", entity: "User", entityId: "user-2", detail: { name: "Ana" }, createdAt: "2026-01-01T12:00:00.000Z" }], meta: { page: 1, pageSize: 50, total: 1 } };
     else if (url === "/api/sync/pending") data = { syncs: [{ personId: "person-1", deviceId: device.id, status: "PENDING", lastSyncAt: null, lastError: null }] };
     else throw new Error(`Unexpected request ${url}`);
     return { ok: true, json: async () => data } as Response;
@@ -47,6 +48,16 @@ describe("consola de acceso", () => {
     cleanup();
     open("/", "ADMIN");
     expect(await screen.findByRole("link", { name: "Usuarios" })).toBeInTheDocument();
+  });
+  it("muestra la auditoría al administrador y protege la ruta", async () => {
+    open("/audit", "ADMIN");
+    expect(await screen.findByRole("heading", { name: "Auditoría" })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Auditoría" })).toBeInTheDocument();
+    expect(await screen.findByText("user.update")).toBeInTheDocument();
+    cleanup();
+    open("/audit", "VIEWER");
+    expect(await screen.findByRole("heading", { name: "Resumen" })).toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "Auditoría" })).not.toBeInTheDocument();
   });
   it("muestra eventos desconocidos sin clasificarlos como permitidos o denegados", async () => {
     open("/events", "VIEWER");

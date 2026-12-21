@@ -2,6 +2,7 @@ import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 import { isValidCardNo } from "../lib/card.js";
 import { addCard, createPerson, deactivatePerson, getPerson, listPersons, removeCard, updatePerson } from "../services/personService.js";
+import { recordAudit } from "../services/auditService.js";
 
 const personBody = z.object({
   firstName: z.string().trim().min(1),
@@ -34,14 +35,18 @@ export async function personRoutes(app: FastifyInstance) {
   app.post("/api/persons", { preHandler: app.requireRole("ADMIN", "OPERATOR") }, async (request, reply) => {
     const body = personBody.safeParse(request.body);
     if (!body.success) return reply.code(400).send({ error: "Invalid request" });
-    return reply.code(201).send({ person: await createPerson(body.data) });
+    const person = await createPerson(body.data);
+    await recordAudit({ actorId: request.currentUser?.id ?? null, action: "person.create", entity: "Person", entityId: person.id, detail: { firstName: person.firstName, lastName: person.lastName, document: person.document, active: person.active } });
+    return reply.code(201).send({ person });
   });
   app.put("/api/persons/:id", { preHandler: app.requireRole("ADMIN", "OPERATOR") }, async (request, reply) => {
     const params = idParams.safeParse(request.params);
     const body = personBody.partial().safeParse(request.body);
     if (!params.success || !body.success || !Object.keys(body.data).length) return reply.code(400).send({ error: "Invalid request" });
     try {
-      return { person: await updatePerson(params.data.id, body.data) };
+      const person = await updatePerson(params.data.id, body.data);
+      await recordAudit({ actorId: request.currentUser?.id ?? null, action: "person.update", entity: "Person", entityId: person.id, detail: body.data as Record<string, unknown> });
+      return { person };
     } catch (error) {
       if (code(error) === "P2025") return reply.code(404).send({ error: "Person not found" });
       throw error;
@@ -52,6 +57,7 @@ export async function personRoutes(app: FastifyInstance) {
     if (!params.success) return reply.code(400).send({ error: "Invalid id" });
     try {
       await deactivatePerson(params.data.id);
+      await recordAudit({ actorId: request.currentUser?.id ?? null, action: "person.deactivate", entity: "Person", entityId: params.data.id, detail: {} });
       return { ok: true };
     } catch (error) {
       if (code(error) === "P2025") return reply.code(404).send({ error: "Person not found" });
@@ -64,7 +70,9 @@ export async function personRoutes(app: FastifyInstance) {
     if (!params.success || !body.success) return reply.code(400).send({ error: "Invalid request" });
     try {
       const card = await addCard(params.data.id, body.data.cardNo, body.data.type);
-      return card ? reply.code(201).send({ card }) : reply.code(404).send({ error: "Person not found" });
+      if (!card) return reply.code(404).send({ error: "Person not found" });
+      await recordAudit({ actorId: request.currentUser?.id ?? null, action: "person.card.add", entity: "Card", entityId: card.id, detail: { personId: params.data.id, cardNo: card.cardNo, type: card.type } });
+      return reply.code(201).send({ card });
     } catch (error) {
       if (code(error) === "P2002") return reply.code(409).send({ error: "Card number already exists" });
       if (code(error) === "P2003") return reply.code(404).send({ error: "Person not found" });
@@ -76,6 +84,7 @@ export async function personRoutes(app: FastifyInstance) {
     if (!params.success) return reply.code(400).send({ error: "Invalid id" });
     try {
       await removeCard(params.data.id, params.data.cardId);
+      await recordAudit({ actorId: request.currentUser?.id ?? null, action: "person.card.remove", entity: "Card", entityId: params.data.cardId, detail: { personId: params.data.id } });
       return { ok: true };
     } catch (error) {
       if (code(error) === "P2025") return reply.code(404).send({ error: "Card not found" });
