@@ -13,6 +13,7 @@ import { scheduleRoutes } from "./routes/schedules.js";
 import { accessRoutes } from "./routes/access.js";
 import { syncRoutes } from "./routes/sync.js";
 import { eventRoutes } from "./routes/events.js";
+import { quarantineRoutes } from "./routes/quarantine.js";
 import { auditRoutes } from "./routes/audit.js";
 
 export async function buildApp(options: { staticRoot?: string } = {}) {
@@ -32,6 +33,7 @@ export async function buildApp(options: { staticRoot?: string } = {}) {
   await app.register(accessRoutes);
   await app.register(syncRoutes);
   await app.register(eventRoutes);
+  await app.register(quarantineRoutes);
   await app.register(auditRoutes);
 
   if (env.NODE_ENV === "production") {

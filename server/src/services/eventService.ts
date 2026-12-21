@@ -217,3 +217,35 @@ export async function eventSummary(now = new Date()) {
   for (const group of groups) counts.UNKNOWN += group._count._all;
   return { from, to: now, counts, total: Object.values(counts).reduce((a, b) => a + b, 0) };
 }
+
+type QuarantineFilters = { deviceId?: string; q?: string; page: number; pageSize: number };
+
+export async function listQuarantine(filters: QuarantineFilters) {
+  const { deviceId, q, page, pageSize } = filters;
+  const where: Prisma.EventQuarantineWhereInput = {
+    ...(deviceId ? { deviceId } : {}),
+    ...(q ? {
+      OR: [
+        { error: { contains: q, mode: "insensitive" } },
+        { device: { name: { contains: q, mode: "insensitive" } } },
+        { device: { location: { contains: q, mode: "insensitive" } } },
+      ],
+    } : {}),
+  };
+  const [items, total] = await Promise.all([
+    prisma.eventQuarantine.findMany({
+      where,
+      include: { device: { select: { id: true, name: true, location: true } } },
+      orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+      skip: (page - 1) * pageSize,
+      take: pageSize,
+    }),
+    prisma.eventQuarantine.count({ where }),
+  ]);
+  return { items, meta: { page, pageSize, total } };
+}
+
+export async function deleteQuarantine(id: string) {
+  await prisma.eventQuarantine.delete({ where: { id } });
+  return { ok: true as const };
+}

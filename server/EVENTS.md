@@ -41,10 +41,11 @@ rejected without advancing the cursor; it cannot be safely reconstructed.
 Continuation assumes the terminal provides stable pagination for a fixed search
 ID and time window; that behavior is unverified. Records inserted, removed or
 reordered ahead of an offset can cause misses or duplicates. Late-arriving events
-older than the overlap, device/server clock skew, and multiple server instances
-polling the same device can also cause gaps. Run one poller instance until device
-timing and distributed locking are verified. Device requests use a five-second
-timeout per search page; database operations have no task-specific deadline.
+older than the overlap and device/server clock skew can also cause gaps. A
+single poller process now holds a PostgreSQL advisory lock while it is active;
+additional processes skip polling when the lock is unavailable. Device requests
+use a five-second timeout per search page; database operations have no
+task-specific deadline.
 Absent a device serial/id, identical events in the same second with identical
 card, codes, door and verification mode cannot reliably be distinguished.
 
@@ -54,4 +55,10 @@ maximum 100). `GET /api/events/summary` counts stored events over the last 24
 hours. Both require an active viewer, operator, or admin session. The API omits
 the stored raw payload and device credentials. Event and quarantine raw payloads
 remain in the database and may contain personal data; protect database access
-and backups. Quarantine records currently require database access to inspect.
+and backups.
+
+`GET /api/events/quarantine` is admin-only and returns quarantined payloads with
+their `rawPayload`, `error`, `createdAt`, and device metadata for inspection.
+`DELETE /api/events/quarantine/:id` removes a quarantine row. Retention cleanup
+runs on startup and daily, deleting `AccessEvent` and `EventQuarantine` rows
+older than `EVENT_RETENTION_DAYS`.

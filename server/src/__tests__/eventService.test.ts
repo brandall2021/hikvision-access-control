@@ -4,8 +4,9 @@ const { db, fetchEvents, clientForDevice } = vi.hoisted(() => ({
   db: {
     device: { findUnique: vi.fn(), update: vi.fn(), findMany: vi.fn() },
     card: { findUnique: vi.fn() },
-    accessEvent: { upsert: vi.fn(), findMany: vi.fn(), count: vi.fn(), groupBy: vi.fn() },
-    eventQuarantine: { upsert: vi.fn() },
+    accessEvent: { upsert: vi.fn(), findMany: vi.fn(), count: vi.fn(), groupBy: vi.fn(), deleteMany: vi.fn() },
+    eventQuarantine: { upsert: vi.fn(), findMany: vi.fn(), count: vi.fn(), deleteMany: vi.fn() },
+    $queryRaw: vi.fn(),
   },
   fetchEvents: vi.fn(),
   clientForDevice: vi.fn(),
@@ -24,6 +25,13 @@ beforeEach(() => {
   db.card.findUnique.mockResolvedValue({ personId: "person-1" });
   db.accessEvent.upsert.mockResolvedValue({});
   db.eventQuarantine.upsert.mockResolvedValue({});
+  db.accessEvent.findMany.mockResolvedValue([]);
+  db.accessEvent.count.mockResolvedValue(0);
+  db.accessEvent.deleteMany.mockResolvedValue({ count: 0 });
+  db.eventQuarantine.findMany.mockResolvedValue([]);
+  db.eventQuarantine.count.mockResolvedValue(0);
+  db.eventQuarantine.deleteMany.mockResolvedValue({ count: 0 });
+  db.$queryRaw.mockResolvedValue([{ acquired: true }]);
 });
 
 describe("event ingestion", () => {
