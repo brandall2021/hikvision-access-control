@@ -7,12 +7,15 @@ const { db } = vi.hoisted(() => ({
     device: { findMany: vi.fn() },
     user: { findUnique: vi.fn() },
     $queryRaw: vi.fn(),
+    $queryRawUnsafe: vi.fn(),
+    $transaction: vi.fn(),
   },
 }));
 
 vi.mock("../db.js", () => ({ prisma: db }));
 
 import { buildApp } from "../app.js";
+import { listQuarantine } from "../services/eventService.js";
 import { cleanupOldEvents } from "../services/retentionService.js";
 import { releasePollingLock, tryAcquirePollingLock } from "../jobs/pollEvents.js";
 
@@ -29,15 +32,18 @@ describe("quarantine and retention", () => {
     db.eventQuarantine.deleteMany.mockResolvedValue({ count: 0 });
     db.accessEvent.findMany.mockResolvedValue([]);
     db.accessEvent.deleteMany.mockResolvedValue({ count: 0 });
+    db.$transaction.mockImplementation(async (fn) => fn(db));
+    db.$queryRawUnsafe.mockResolvedValue([{ acquired: true }]);
     db.user.findUnique.mockResolvedValue({ id: adminId, username: "admin", name: "Admin", role: "ADMIN", active: true, tokenVersion: 0 });
   });
 
   it("acquires and releases the polling advisory lock", async () => {
-    db.$queryRaw.mockResolvedValueOnce([{ acquired: true }]).mockResolvedValueOnce([{ acquired: false }]).mockResolvedValueOnce(undefined);
+    db.$queryRawUnsafe.mockResolvedValueOnce([{ acquired: true }]).mockResolvedValueOnce(undefined);
     expect(await tryAcquirePollingLock()).toBe(true);
     expect(await tryAcquirePollingLock()).toBe(false);
     await releasePollingLock();
-    expect(db.$queryRaw).toHaveBeenCalledTimes(3);
+    expect(db.$queryRawUnsafe).toHaveBeenNthCalledWith(1, "SELECT pg_try_advisory_lock(723194) AS acquired");
+    expect(db.$queryRawUnsafe).toHaveBeenNthCalledWith(2, "SELECT pg_advisory_unlock(723194)");
   });
 
   it("cleans up old access events and quarantines in batches", async () => {
@@ -64,7 +70,8 @@ describe("quarantine and retention", () => {
     const adminToken = app.jwt.sign({ id: adminId, sub: adminId, username: "admin", role: "ADMIN", ver: 0, exp: Math.floor(Date.now() / 1000) + 3600 });
     const list = await app.inject({ url: "/api/events/quarantine?page=1&pageSize=10", headers: { cookie: `session=${adminToken}` } });
     expect(list.statusCode).toBe(200);
-    expect(list.json().meta).toEqual({ page: 1, pageSize: 10, total: 1 });
+    const body = list.json();
+    expect(body.meta).toEqual({ page: 1, pageSize: 10, total: 1 });
     expect(db.eventQuarantine.findMany).toHaveBeenCalledOnce();
     expect(db.eventQuarantine.findMany.mock.calls[0][0]).toMatchObject({
       where: {},
@@ -72,6 +79,7 @@ describe("quarantine and retention", () => {
       take: 10,
     });
     expect(db.eventQuarantine.findMany).toHaveBeenCalledOnce();
+    expect((await listQuarantine({ page: 1, pageSize: 10 })).items[0].rawPayload).toEqual({ time: "bad" });
 
     const removed = await app.inject({ method: "DELETE", url: "/api/events/quarantine/00000000-0000-4000-8000-0000000000a1", headers: { cookie: `session=${adminToken}` } });
     expect(removed.statusCode).toBe(200);

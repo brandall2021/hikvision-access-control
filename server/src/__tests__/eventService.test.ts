@@ -7,6 +7,8 @@ const { db, fetchEvents, clientForDevice } = vi.hoisted(() => ({
     accessEvent: { upsert: vi.fn(), findMany: vi.fn(), count: vi.fn(), groupBy: vi.fn(), deleteMany: vi.fn() },
     eventQuarantine: { upsert: vi.fn(), findMany: vi.fn(), count: vi.fn(), deleteMany: vi.fn() },
     $queryRaw: vi.fn(),
+    $queryRawUnsafe: vi.fn(),
+    $transaction: vi.fn(),
   },
   fetchEvents: vi.fn(),
   clientForDevice: vi.fn(),
@@ -32,6 +34,8 @@ beforeEach(() => {
   db.eventQuarantine.count.mockResolvedValue(0);
   db.eventQuarantine.deleteMany.mockResolvedValue({ count: 0 });
   db.$queryRaw.mockResolvedValue([{ acquired: true }]);
+  db.$queryRawUnsafe.mockResolvedValue([{ acquired: true }]);
+  db.$transaction.mockImplementation(async (fn) => fn(db));
 });
 
 describe("event ingestion", () => {
@@ -344,6 +348,7 @@ describe("polling", () => {
     let finish!: (value: { id: string }[]) => void;
     db.device.findMany.mockReturnValue(new Promise((resolve) => { finish = resolve; }));
     const stop = startEventPolling();
+    await vi.advanceTimersByTimeAsync(0);
     const closing = stop();
     finish([{ id: "late" }]);
     await closing;

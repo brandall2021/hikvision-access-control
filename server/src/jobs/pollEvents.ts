@@ -6,6 +6,12 @@ import { pollDeviceEvents } from "../services/eventService.js";
 
 const POLLING_LOCK_ID = 723194;
 const RETENTION_INTERVAL_MS = 24 * 60 * 60 * 1000;
+const POLLING_LOCK_TIMEOUT_MS = 24 * 60 * 60 * 1000;
+
+let pollingLockAcquiring = false;
+let pollingLockHeld = false;
+let pollingLockRelease: (() => void) | null = null;
+let pollingLockCompletion: Promise<void> | null = null;
 
 function safeError(error: unknown) {
   if (error instanceof HikvisionError) {
@@ -28,12 +34,52 @@ async function pollSafely(deviceId: string) {
 }
 
 export async function tryAcquirePollingLock() {
-  const rows = await prisma.$queryRaw<{ acquired: boolean }[]>`SELECT pg_try_advisory_lock(${POLLING_LOCK_ID}) AS acquired`;
-  return rows[0]?.acquired === true;
+  if (pollingLockAcquiring || pollingLockHeld) return false;
+  pollingLockAcquiring = true;
+
+  let resolveAcquired!: (acquired: boolean) => void;
+  let resolveCompletion!: () => void;
+  const acquired = new Promise<boolean>((resolve) => { resolveAcquired = resolve; });
+  pollingLockCompletion = new Promise<void>((resolve) => { resolveCompletion = resolve; });
+  const hold = new Promise<void>((resolve) => { pollingLockRelease = resolve; });
+
+  void prisma.$transaction(async (tx) => {
+    try {
+      const rows = await tx.$queryRawUnsafe<{ acquired: boolean }[]>(`SELECT pg_try_advisory_lock(${POLLING_LOCK_ID}) AS acquired`);
+      if (rows[0]?.acquired !== true) {
+        resolveAcquired(false);
+        return false;
+      }
+      pollingLockHeld = true;
+      resolveAcquired(true);
+      await hold;
+      await tx.$queryRawUnsafe(`SELECT pg_advisory_unlock(${POLLING_LOCK_ID})`);
+      return true;
+    } finally {
+      pollingLockAcquiring = false;
+      pollingLockHeld = false;
+      pollingLockRelease = null;
+      pollingLockCompletion = null;
+      resolveCompletion();
+    }
+  }, { timeout: POLLING_LOCK_TIMEOUT_MS }).catch(() => {
+    pollingLockAcquiring = false;
+    pollingLockHeld = false;
+    pollingLockRelease = null;
+    pollingLockCompletion = null;
+    resolveAcquired(false);
+    resolveCompletion();
+  });
+
+  return acquired;
 }
 
 export async function releasePollingLock() {
-  await prisma.$queryRaw`SELECT pg_advisory_unlock(${POLLING_LOCK_ID})`;
+  if (!pollingLockRelease) return;
+  const completion = pollingLockCompletion;
+  pollingLockRelease();
+  pollingLockRelease = null;
+  await completion;
 }
 
 async function scheduleDevices(active: Map<string, Promise<void>>, canStart: () => boolean) {
@@ -75,17 +121,8 @@ export function startEventPolling() {
   let stopped = false;
   let lockHeld = false;
   const run = () => {
-    if (!stopped && !scanning) {
+    if (!stopped && lockHeld && !scanning) {
       scanning = (async () => {
-        if (!lockHeld) {
-          const locked = await tryAcquirePollingLock();
-          if (!locked) {
-            console.info("Event polling skipped: another process already holds the lock");
-            return;
-          }
-          lockHeld = true;
-          cleanup = safeCleanup();
-        }
         await scheduleDevices(active, () => !stopped);
       })().catch(() => {
         // Avoid logging database or transport errors which may contain secrets.
@@ -93,13 +130,28 @@ export function startEventPolling() {
       }).finally(() => { scanning = undefined; });
     }
   };
-  retentionTimer = setInterval(() => { void safeCleanup(); }, RETENTION_INTERVAL_MS);
   const timer = setInterval(run, env.POLL_INTERVAL_MS);
-  run();
+  const bootstrap = (async () => {
+    const locked = await tryAcquirePollingLock();
+    if (!locked) {
+      console.info("Event polling skipped: another process already holds the lock");
+      stopped = true;
+      clearInterval(timer);
+      return;
+    }
+    lockHeld = true;
+    retentionTimer = setInterval(() => { void safeCleanup(); }, RETENTION_INTERVAL_MS);
+    cleanup = safeCleanup();
+    await cleanup;
+    run();
+  })().catch(() => {
+    console.error("Event polling failed");
+  });
   return async () => {
     stopped = true;
     clearInterval(timer);
     clearInterval(retentionTimer);
+    await bootstrap;
     await scanning;
     await cleanup;
     await Promise.all(active.values());
