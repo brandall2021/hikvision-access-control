@@ -90,14 +90,15 @@ export async function updateUser(
   if (input.password !== undefined) {
     data.passwordHash = await hashPassword(input.password);
   }
-  const user = await prisma.user.update({ where: { id }, data });
+  // Invalidación atómica: el cambio y el bump ocurren en la misma escritura.
   if (
     input.password !== undefined ||
     input.role !== undefined ||
     input.active !== undefined
   ) {
-    await bumpTokenVersion(id);
+    data.tokenVersion = { increment: 1 };
   }
+  const user = await prisma.user.update({ where: { id }, data });
   return toSafeUser(user);
 }
 

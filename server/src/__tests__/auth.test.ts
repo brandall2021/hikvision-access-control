@@ -17,6 +17,7 @@ type UserRow = {
 
 const store = { users: [] as UserRow[] };
 const failures: { create?: unknown; update?: unknown; delete?: unknown } = {};
+const updateCalls: Array<{ where: any; data: any }> = [];
 let idSeq = 0;
 const uuid = () => {
   idSeq += 1;
@@ -33,6 +34,7 @@ function resetStore() {
   delete failures.create;
   delete failures.update;
   delete failures.delete;
+  updateCalls.length = 0;
 }
 
 vi.mock("../db.js", () => {
@@ -75,6 +77,7 @@ vi.mock("../db.js", () => {
         return row;
       },
       update: async ({ where, data }: any) => {
+        updateCalls.push({ where: { ...where }, data: { ...data } });
         if (failures.update) throw failures.update;
         const idx = store.users.findIndex((u) => u.id === where.id);
         if (idx < 0) throw prismaError("P2025");
@@ -243,6 +246,38 @@ describe("auth", () => {
 
     expect((await patch({ active: false })).statusCode).toBe(200);
     expect((await login(app, "operator", "newsecret123")).statusCode).toBe(401);
+    await app.close();
+  });
+
+  it("actualiza tokenVersion en la misma escritura de updateUser", async () => {
+    await seedAdmin();
+    const buildApp = await getBuildApp();
+    const app = await buildApp();
+    const adminHeaders = { cookie: cookieFrom(await login(app, "admin", "admin123")) };
+    const created = await app.inject({
+      method: "POST",
+      url: "/api/users",
+      headers: adminHeaders,
+      payload: { name: "Operator", username: "operator", password: "secret123", role: "OPERATOR" },
+    });
+    expect(created.statusCode).toBe(201);
+    const id: string = created.json().user.id;
+    const patch = (payload: Record<string, unknown>) =>
+      app.inject({ method: "PATCH", url: `/api/users/${id}`, headers: adminHeaders, payload });
+
+    updateCalls.length = 0;
+    expect((await patch({ name: "Renamed" })).statusCode).toBe(200);
+    expect(updateCalls).toHaveLength(1);
+    expect(updateCalls[0].where).toEqual({ id });
+    expect(updateCalls[0].data).not.toHaveProperty("tokenVersion");
+
+    for (const payload of [{ password: "newsecret123" }, { role: "VIEWER" }, { active: false }]) {
+      updateCalls.length = 0;
+      expect((await patch(payload)).statusCode).toBe(200);
+      expect(updateCalls).toHaveLength(1);
+      expect(updateCalls[0].where).toEqual({ id });
+      expect(updateCalls[0].data.tokenVersion).toEqual({ increment: 1 });
+    }
     await app.close();
   });
 
