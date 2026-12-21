@@ -1,4 +1,4 @@
-FROM node:20.19-bookworm-slim AS deps
+FROM node:20.19-bullseye-slim AS deps
 WORKDIR /app
 
 COPY server/package*.json ./server/
@@ -8,7 +8,7 @@ RUN cd server && npm ci && npx prisma generate
 COPY web/package*.json ./web/
 RUN cd web && npm ci
 
-FROM node:20.19-bookworm-slim AS build
+FROM node:20.19-bullseye-slim AS build
 WORKDIR /app
 
 COPY --from=deps /app/server/node_modules ./server/node_modules
@@ -19,7 +19,7 @@ COPY web ./web
 RUN cd web && npm run build
 RUN cd server && npm run build
 
-FROM node:20.19-bookworm-slim AS runner
+FROM node:20.19-bullseye-slim AS runner
 WORKDIR /app
 ENV NODE_ENV=production
 ENV PORT=3001
