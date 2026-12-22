@@ -47,9 +47,22 @@ export async function findSafeById(id: string): Promise<SafeUser | null> {
   return user ? toSafeUser(user) : null;
 }
 
-export async function listUsers(): Promise<SafeUser[]> {
-  const users = await prisma.user.findMany({ orderBy: { createdAt: "asc" } });
-  return users.map(toSafeUser);
+export type UserQuery = { q?: string; page: number; pageSize: number };
+
+export async function listUsers(query: UserQuery): Promise<{ users: SafeUser[]; meta: { page: number; pageSize: number; total: number } }> {
+  const where = query.q
+    ? {
+        OR: [
+          { name: { contains: query.q, mode: "insensitive" as const } },
+          { username: { contains: query.q, mode: "insensitive" as const } },
+        ],
+      }
+    : undefined;
+  const [users, total] = await Promise.all([
+    prisma.user.findMany({ where, orderBy: { createdAt: "asc" }, skip: (query.page - 1) * query.pageSize, take: query.pageSize }),
+    prisma.user.count({ where }),
+  ]);
+  return { users: users.map(toSafeUser), meta: { page: query.page, pageSize: query.pageSize, total } };
 }
 
 export async function createUser(input: {

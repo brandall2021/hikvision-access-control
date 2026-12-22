@@ -1,7 +1,7 @@
 import type { Event } from "../api";
-export function QueryState({ loading, error }: { loading: boolean; error: unknown }) {
+export function QueryState({ loading, error, onRetry }: { loading: boolean; error: unknown; onRetry?: () => void }) {
   if (loading) return <p className="state">Cargando…</p>;
-  if (error) return <p className="state" role="alert">No se pudieron cargar los datos. Vuelva a intentar.</p>;
+  if (error) return <p className="state" role="alert">No se pudieron cargar los datos. Vuelva a intentar.{onRetry ? <> <button type="button" className="secondary" onClick={onRetry}>Reintentar</button></> : null}</p>;
   return null;
 }
 export const dateTime = (value: string | null | undefined) => value ? new Date(value).toLocaleString("es") : "Sin datos";

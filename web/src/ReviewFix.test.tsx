@@ -29,14 +29,15 @@ function setup(path: string, override?: Override, options?: { role?: "VIEWER" | 
     if (handled) return handled;
     if (url === "/api/auth/me") return response({ user: { ...user, role: options?.role ?? "ADMIN" } });
     if (url === "/api/auth/login") return response({ user });
-    if (url === "/api/devices") return response({ devices: [device] });
-    if (url === "/api/persons") return response({ persons: state.persons });
+    if (url.startsWith("/api/devices")) return response({ devices: [device], meta: { page: 1, pageSize: 50, total: 1 } });
+    if (url === "/api/persons") return response({ persons: state.persons, meta: { page: 1, pageSize: 50, total: state.persons.length } });
+    if (url.startsWith("/api/persons?")) return response({ persons: state.persons, meta: { page: 1, pageSize: 50, total: state.persons.length } });
     if (url === "/api/persons/person-1") return response({ person: state.person });
     if (url === "/api/schedules") return response({ schedules: [schedule] });
     if (url === "/api/sync/pending") return response({ syncs: state.syncs });
     if (url === "/api/events/summary") return response({ total: 0, counts: { UNKNOWN: 0, GRANTED: 0, DENIED: 0, ALARM: 0 } });
     if (url.startsWith("/api/events?")) return response({ events: [], total: 0, page: 1, pageSize: 50 });
-    if (url === "/api/users") return response({ users: [user] });
+    if (url.startsWith("/api/users")) return response({ users: [user], meta: { page: 1, pageSize: 50, total: 1 } });
     throw new Error(`Unexpected request: ${url} ${init.method}`);
   }));
   render(<QueryClientProvider client={client}><MemoryRouter initialEntries={[path]}><App /></MemoryRouter></QueryClientProvider>);
@@ -47,7 +48,7 @@ function fill(label: string, value: string) { fireEvent.change(screen.getByLabel
 describe("regresiones de revisión", () => {
   it("cierra sesión cuando una consulta protegida recibe 401 y permite volver a entrar", async () => {
     let expired = false;
-    setup("/", (url) => url === "/api/devices" && expired ? response({ error: "Unauthorized" }, 401) : undefined);
+    setup("/", (url) => url.startsWith("/api/devices") && expired ? response({ error: "Unauthorized" }, 401) : undefined);
     await screen.findByRole("heading", { name: "Resumen" });
     expired = true;
     fireEvent.click(screen.getByRole("link", { name: "Dispositivos" }));
@@ -233,12 +234,13 @@ describe("regresiones de revisión", () => {
   it("crea dispositivo enviando credenciales sin volver a mostrarlas", async () => {
     let created = false;
     setup("/devices", (url, init) => {
-      if (url === "/api/devices" && init.method === "POST") {
+      const path = url.split("?")[0];
+      if (path === "/api/devices" && init.method === "POST") {
         expect(JSON.parse(String(init.body))).toEqual({ name: "Salida", location: null, ip: "192.168.1.11", port: 80, protocol: "HTTP", enabled: true, username: "admin-secreto", password: "clave-secreta" });
         created = true;
         return response({ device: { ...device, id: "device-2", name: "Salida", ip: "192.168.1.11" } }, 201);
       }
-      if (url === "/api/devices" && created) return response({ devices: [device, { ...device, id: "device-2", name: "Salida" }] });
+      if (path === "/api/devices" && created) return response({ devices: [device, { ...device, id: "device-2", name: "Salida" }], meta: { page: 1, pageSize: 50, total: 2 } });
     });
     await screen.findByRole("heading", { name: "Agregar dispositivo" });
     fill("Nombre", "Salida"); fill("Dirección IP", "192.168.1.11"); fill("Usuario del dispositivo", "admin-secreto"); fill("Contraseña del dispositivo", "clave-secreta");
@@ -250,12 +252,13 @@ describe("regresiones de revisión", () => {
   it("crea usuario con rol y contraseña mediante la API", async () => {
     let created = false;
     setup("/users", (url, init) => {
-      if (url === "/api/users" && init.method === "POST") {
+      const path = url.split("?")[0];
+      if (path === "/api/users" && init.method === "POST") {
         expect(JSON.parse(String(init.body))).toEqual({ name: "Bea", username: "bea", password: "secreto", role: "OPERATOR" });
         created = true;
         return response({ user: { ...user, id: "user-2", name: "Bea", username: "bea", role: "OPERATOR" } }, 201);
       }
-      if (url === "/api/users" && created) return response({ users: [user, { ...user, id: "user-2", name: "Bea", username: "bea", role: "OPERATOR" }] });
+      if (path === "/api/users" && created) return response({ users: [user, { ...user, id: "user-2", name: "Bea", username: "bea", role: "OPERATOR" }], meta: { page: 1, pageSize: 50, total: 2 } });
     });
     await screen.findByRole("heading", { name: "Crear usuario" });
     fill("Nombre", "Bea"); fill("Usuario", "bea"); fill("Contraseña", "secreto");
@@ -268,12 +271,13 @@ describe("regresiones de revisión", () => {
     let changed = false;
     const other = { ...user, id: "user-2", name: "Bea", username: "bea", role: "VIEWER" };
     setup("/users", (url, init) => {
+      const path = url.split("?")[0];
       if (url === "/api/users/user-2" && init.method === "PATCH") {
         expect(JSON.parse(String(init.body))).toEqual({ role: "OPERATOR", active: false, password: "nuevaclave" });
         changed = true;
         return response({ user: { ...other, role: "OPERATOR", active: false } });
       }
-      if (url === "/api/users") return response({ users: [user, changed ? { ...other, role: "OPERATOR", active: false } : other] });
+      if (path === "/api/users") return response({ users: [user, other], meta: { page: 1, pageSize: 50, total: 2 } });
     });
     const name = await screen.findByText("Bea");
     const form = name.closest("form")!;
@@ -288,12 +292,13 @@ describe("regresiones de revisión", () => {
   it("actualiza dispositivo sin reenviar credenciales vacías", async () => {
     let changed = false;
     setup("/devices", (url, init) => {
+      const path = url.split("?")[0];
       if (url === "/api/devices/device-1" && init.method === "PATCH") {
         expect(JSON.parse(String(init.body))).toEqual({ name: "Entrada norte", location: null, ip: "192.168.1.10", port: 80, protocol: "HTTP", enabled: true });
         changed = true;
         return response({ device: { ...device, name: "Entrada norte" } });
       }
-      if (url === "/api/devices" && changed) return response({ devices: [{ ...device, name: "Entrada norte" }] });
+      if (path === "/api/devices" && changed) return response({ devices: [{ ...device, name: "Entrada norte" }], meta: { page: 1, pageSize: 50, total: 1 } });
     });
     fireEvent.click(await screen.findByRole("button", { name: "Editar" }));
     fill("Nombre", "Entrada norte");

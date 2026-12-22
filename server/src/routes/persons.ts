@@ -17,6 +17,11 @@ const cardBody = z.object({
 }).strict();
 const idParams = z.object({ id: z.string().uuid() });
 const cardParams = idParams.extend({ cardId: z.string().uuid() });
+const listQuery = z.object({
+  q: z.string().trim().min(1).max(200).optional(),
+  page: z.coerce.number().int().min(1).max(100000).default(1),
+  pageSize: z.coerce.number().int().min(1).max(100).default(50),
+}).strict();
 const code = (error: unknown) => (error as { code?: string })?.code;
 
 export async function personRoutes(app: FastifyInstance) {
@@ -25,7 +30,11 @@ export async function personRoutes(app: FastifyInstance) {
     const status = typeof candidate === "number" && candidate >= 400 && candidate < 500 ? candidate : 500;
     return reply.code(status).send({ error: status === 500 ? "Internal server error" : "Invalid request" });
   });
-  app.get("/api/persons", { preHandler: app.requireAuth }, async () => ({ persons: await listPersons() }));
+  app.get("/api/persons", { preHandler: app.requireAuth }, async (request, reply) => {
+    const parsed = listQuery.safeParse(request.query);
+    if (!parsed.success) return reply.code(400).send({ error: "Invalid query" });
+    return listPersons(parsed.data);
+  });
   app.get("/api/persons/:id", { preHandler: app.requireAuth }, async (request, reply) => {
     const params = idParams.safeParse(request.params);
     if (!params.success) return reply.code(400).send({ error: "Invalid id" });

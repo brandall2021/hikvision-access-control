@@ -8,7 +8,25 @@ vi.mock("../db.js", () => {
  const prisma: any = {
   user: { findUnique: async () => ({ id, name: "User", username: "user", role: state.role, active: true, createdAt: new Date(), updatedAt: new Date() }) },
   device: {
-    findMany: async () => state.rows,
+    findMany: async (args: any = {}) => {
+      let rows = [...state.rows];
+      const where = args.where;
+      if (where?.OR) {
+        rows = rows.filter((d) => where.OR.some((clause: any) => Object.entries(clause).some(([k, v]: any) => String(d[k] ?? "").toLowerCase().includes(String(v?.contains ?? "").toLowerCase()))));
+      }
+      const total = rows.length;
+      if (typeof args.skip === "number") rows = rows.slice(args.skip);
+      if (typeof args.take === "number") rows = rows.slice(0, args.take);
+      return rows;
+    },
+    count: async (args: any = {}) => {
+      let rows = [...state.rows];
+      const where = args.where;
+      if (where?.OR) {
+        rows = rows.filter((d) => where.OR.some((clause: any) => Object.entries(clause).some(([k, v]: any) => String(d[k] ?? "").toLowerCase().includes(String(v?.contains ?? "").toLowerCase()))));
+      }
+      return rows.length;
+    },
     findUnique: async ({ where }: any) => state.rows.find((d) => d.id === where.id) ?? null,
     create: async ({ data }: any) => {
       if (state.dbFailure) throw new Error("passwordEncrypted: sensitive database input");
@@ -197,6 +215,28 @@ describe("devices", () => {
     state.syncs = [{ deviceId: id, status: "SYNCED" }, { deviceId: "other", status: "SYNCED" }];
     expect((await app.inject({ method: "PATCH", url: `/api/devices/${id}`, headers, payload: { ip: "192.0.2.11" } })).statusCode).toBe(200);
     expect(state.syncs).toEqual([{ deviceId: id, status: "PENDING" }, { deviceId: "other", status: "SYNCED" }]);
+    await app.close();
+  });
+
+  it("pagina y filtra dispositivos por q", async () => {
+    const { app, headers } = await setup();
+    state.rows.push(
+      { id: "d1", name: "Entrada Norte", location: "Lobby", ip: "10.0.0.1", port: 80, protocol: "HTTP", enabled: true, lastSeenAt: null, lastSyncAt: null, lastError: null, createdAt: new Date(), updatedAt: new Date() },
+      { id: "d2", name: "Entrada Sur", location: "Patio", ip: "10.0.0.2", port: 80, protocol: "HTTP", enabled: true, lastSeenAt: null, lastSyncAt: null, lastError: null, createdAt: new Date(), updatedAt: new Date() },
+      { id: "d3", name: "Garage", location: "Sotano", ip: "10.0.0.3", port: 80, protocol: "HTTP", enabled: true, lastSeenAt: null, lastSyncAt: null, lastError: null, createdAt: new Date(), updatedAt: new Date() },
+    );
+    const response = await app.inject({ method: "GET", url: "/api/devices?page=1&pageSize=2&q=Entrada", headers });
+    expect(response.statusCode).toBe(200);
+    expect(response.json().devices).toHaveLength(2);
+    expect(response.json().meta).toEqual({ page: 1, pageSize: 2, total: 2 });
+    await app.close();
+  });
+
+  it("rechaza parámetros de paginación inválidos en dispositivos", async () => {
+    const { app, headers } = await setup();
+    for (const url of ["/api/devices?page=0", "/api/devices?pageSize=999"]) {
+      expect((await app.inject({ method: "GET", url, headers })).statusCode).toBe(400);
+    }
     await app.close();
   });
 });

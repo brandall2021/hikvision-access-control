@@ -8,11 +8,15 @@ export type Person = { id: string; firstName: string; lastName: string; document
 export type Event = { id: string; eventTime: string; device: { name: string }; person: { firstName: string; lastName: string } | null; cardNo: string | null };
 export type EventPage = { events: Event[]; total: number; page: number; pageSize: number };
 export type Sync = { personId: string; deviceId: string; status: "PENDING" | "ERROR"; lastSyncAt: string | null; lastError: string | null };
+export type PageMeta = { page: number; pageSize: number; total: number };
+export type PersonPage = { persons: Person[]; meta: PageMeta };
+export type DevicePage = { devices: Device[]; meta: PageMeta };
+export type UserPage = { users: User[]; meta: PageMeta };
 export type AuditActor = { id: string; username: string; name: string } | null;
 export type AuditItem = { id: string; actorUserId: string | null; actorUser: AuditActor; action: string; entity: string; entityId: string | null; detail: unknown; createdAt: string };
-export type AuditPage = { items: AuditItem[]; meta: { page: number; pageSize: number; total: number } };
+export type AuditPage = { items: AuditItem[]; meta: PageMeta };
 export type Notification = { id: string; type: string; title: string; body: string; entityType: string | null; entityId: string | null; read: boolean; createdAt: string };
-export type NotificationPage = { items: Notification[]; meta: { page: number; pageSize: number; total: number }; unreadCount: number };
+export type NotificationPage = { items: Notification[]; meta: PageMeta; unreadCount: number };
 
 export class ApiError extends Error {
   constructor(message: string, public status: number) { super(message); }
@@ -44,14 +48,14 @@ export const api = {
   me: () => request<{ user: User }>("/api/auth/me"),
   login: (username: string, password: string) => write<{ user: User }>("/api/auth/login", "POST", { username, password }),
   logout: () => write("/api/auth/logout", "POST"),
-  devices: () => request<{ devices: Device[] }>("/api/devices"),
-  persons: () => request<{ persons: Person[] }>("/api/persons"),
+  devices: (params: URLSearchParams = new URLSearchParams()) => request<DevicePage>(`/api/devices?${params}`),
+  persons: (params: URLSearchParams = new URLSearchParams()) => request<PersonPage>(`/api/persons?${params}`),
   person: (id: string) => request<{ person: Person }>(`/api/persons/${id}`),
   schedules: () => request<{ schedules: Schedule[] }>("/api/schedules"),
   pending: () => request<{ syncs: Sync[] }>("/api/sync/pending"),
   events: (params: URLSearchParams) => request<EventPage>(`/api/events?${params}`),
   summary: () => request<{ total: number }>("/api/events/summary"),
-  users: () => request<{ users: User[] }>("/api/users"),
+  users: (params: URLSearchParams = new URLSearchParams()) => request<UserPage>(`/api/users?${params}`),
   audit: (params: URLSearchParams) => request<AuditPage>(`/api/audit?${params}`),
   notifications: (params: URLSearchParams) => request<NotificationPage>(`/api/notifications?${params}`),
   notificationRead: (id: string) => write<{ ok: boolean }>(`/api/notifications/${id}/read`, "POST"),

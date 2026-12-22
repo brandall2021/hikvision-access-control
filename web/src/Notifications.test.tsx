@@ -21,7 +21,7 @@ function renderApp() {
   ];
   vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
     if (url === "/api/auth/me") return response({ user: { id: "user-1", username: "ana", name: "Ana", role: "ADMIN", active: true } });
-    if (url === "/api/devices") return response({ devices: [{ id: "device-1", name: "Entrada", location: null, ip: "192.168.1.10", port: 80, protocol: "HTTP", enabled: true, lastSeenAt: null, lastSyncAt: null, lastError: null }] });
+    if (url.startsWith("/api/devices")) return response({ devices: [{ id: "device-1", name: "Entrada", location: null, ip: "192.168.1.10", port: 80, protocol: "HTTP", enabled: true, lastSeenAt: null, lastSyncAt: null, lastError: null }], meta: { page: 1, pageSize: 50, total: 1 } });
     if (url === "/api/events/summary") return response({ total: 0, counts: { UNKNOWN: 0, GRANTED: 0, DENIED: 0, ALARM: 0 } });
     if (url.startsWith("/api/notifications?")) {
       return response({ items: notifications, meta: { page: 1, pageSize: 10, total: notifications.length }, unreadCount: notifications.filter((item) => !item.read).length });

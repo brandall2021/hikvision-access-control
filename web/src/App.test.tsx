@@ -15,8 +15,8 @@ function open(path: string, role: "ADMIN" | "VIEWER") {
   vi.stubGlobal("fetch", vi.fn(async (url: string) => {
     let data: unknown;
     if (url === "/api/auth/me") data = { user: { id: "user-1", username: "ana", name: "Ana", role, active: true } };
-    else if (url === "/api/devices") data = { devices: [device] };
-    else if (url === "/api/persons") data = { persons: [] };
+    else if (url.startsWith("/api/devices")) data = { devices: [device], meta: { page: 1, pageSize: 50, total: 1 } };
+    else if (url.startsWith("/api/persons?")) data = { persons: [], meta: { page: 1, pageSize: 50, total: 0 } };
     else if (url === "/api/persons/person-1") data = { person: { id: "person-1", firstName: "Ana", lastName: "Ríos", document: null, employeeNo: "EMP123", active: true, notes: null, cards: [], accessRules: [{ id: "rule-1", deviceId: device.id, scheduleId: "schedule-1", enabled: true, device: { id: device.id, name: device.name, location: null }, schedule: { id: "schedule-1", name: "Mañana", windows: [{ dayOfWeek: 1, startTime: "08:00", endTime: "12:00" }] } }] } };
     else if (url === "/api/schedules") data = { schedules: [{ id: "schedule-1", name: "Mañana", windows: [{ dayOfWeek: 1, startTime: "08:00", endTime: "12:00" }] }] };
     else if (url === "/api/events/summary") data = { total: 1, counts: { UNKNOWN: 1, GRANTED: 0, DENIED: 0, ALARM: 0 } };

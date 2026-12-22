@@ -36,8 +36,30 @@ export async function markPersonSyncPending(personId: string, tx: Prisma.Transac
   for (const deviceId of [...deviceIds].sort()) await markPersonDeviceSyncPending(personId, deviceId, tx);
 }
 
-export async function listPersons() {
-  return (await prisma.person.findMany({ include: relations, orderBy: { createdAt: "asc" } })).map(present);
+export type PersonQuery = { q?: string; page: number; pageSize: number };
+
+export async function listPersons(query: PersonQuery) {
+  const where = query.q
+    ? {
+        OR: [
+          { firstName: { contains: query.q, mode: "insensitive" as const } },
+          { lastName: { contains: query.q, mode: "insensitive" as const } },
+          { document: { contains: query.q, mode: "insensitive" as const } },
+          { employeeNo: { contains: query.q, mode: "insensitive" as const } },
+        ],
+      }
+    : undefined;
+  const [rows, total] = await Promise.all([
+    prisma.person.findMany({
+      where,
+      include: relations,
+      orderBy: { createdAt: "asc" },
+      skip: (query.page - 1) * query.pageSize,
+      take: query.pageSize,
+    }),
+    prisma.person.count({ where }),
+  ]);
+  return { persons: rows.map(present), meta: { page: query.page, pageSize: query.pageSize, total } };
 }
 
 export async function getPerson(id: string) {

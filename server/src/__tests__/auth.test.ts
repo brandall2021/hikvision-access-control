@@ -39,7 +39,7 @@ function resetStore() {
 
 vi.mock("../db.js", () => {
   const prisma = {
-    person: { findMany: async () => [] },
+    person: { findMany: async () => [], count: async () => 0 },
     user: {
       findUnique: async ({ where }: any) => {
         if (where.id) return store.users.find((u) => u.id === where.id) ?? null;
@@ -57,9 +57,14 @@ vi.mock("../db.js", () => {
           }) ?? null
         );
       },
-      findMany: async ({ orderBy }: any = {}) => {
-        const rows = [...store.users];
+      findMany: async ({ orderBy, where, skip, take }: any = {}) => {
+        let rows = [...store.users];
+        if (where?.OR) {
+          rows = rows.filter((u) => where.OR.some((clause: any) => Object.entries(clause).some(([k, v]: any) => String((u as any)[k] ?? "").toLowerCase().includes(String(v?.contains ?? "").toLowerCase()))));
+        }
         if (orderBy?.createdAt === "asc") rows.sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime());
+        if (typeof skip === "number") rows = rows.slice(skip);
+        if (typeof take === "number") rows = rows.slice(0, take);
         return rows;
       },
       create: async ({ data }: any) => {
@@ -94,7 +99,13 @@ vi.mock("../db.js", () => {
         if (idx < 0) throw prismaError("P2025");
         return store.users.splice(idx, 1)[0];
       },
-      count: async () => store.users.length,
+      count: async ({ where }: any = {}) => {
+        let rows = [...store.users];
+        if (where?.OR) {
+          rows = rows.filter((u) => where.OR.some((clause: any) => Object.entries(clause).some(([k, v]: any) => String((u as any)[k] ?? "").toLowerCase().includes(String(v?.contains ?? "").toLowerCase()))));
+        }
+        return rows.length;
+      },
     },
   };
   return { prisma };
@@ -327,7 +338,7 @@ describe("auth", () => {
       headers: { cookie: cookieFrom(loginRes) },
     });
     expect(res.statusCode).toBe(200);
-    expect(res.json()).toEqual({ persons: [] });
+    expect(res.json()).toEqual({ persons: [], meta: { page: 1, pageSize: 50, total: 0 } });
     await app.close();
   });
 
@@ -556,6 +567,35 @@ describe("auth", () => {
         headers: { cookie: `session=${token}` },
       });
       expect(response.statusCode).toBe(401);
+    }
+    await app.close();
+  });
+
+  it("GET /api/users pagina y filtra por q", async () => {
+    await seedAdmin();
+    const extra = ["Ana", "Alberto", "Bea"];
+    for (const name of extra) {
+      store.users.push({ id: uuid(), name, username: name.toLowerCase(), passwordHash: await hashPassword("viewer123"), role: "VIEWER", active: true, tokenVersion: 0, createdAt: new Date(), updatedAt: new Date() });
+    }
+    const buildApp = await getBuildApp();
+    const app = await buildApp();
+    const adminHeaders = { cookie: cookieFrom(await login(app, "admin", "admin123")) };
+    const res = await app.inject({ method: "GET", url: "/api/users?page=1&pageSize=2&q=a", headers: adminHeaders });
+    expect(res.statusCode).toBe(200);
+    const body = res.json();
+    expect(body.users).toHaveLength(2);
+    expect(body.meta).toEqual({ page: 1, pageSize: 2, total: 4 });
+    expect(body.users.every((u: any) => /a/i.test(u.name) || /a/i.test(u.username))).toBe(true);
+    await app.close();
+  });
+
+  it("GET /api/users rechaza paginación inválida", async () => {
+    await seedAdmin();
+    const buildApp = await getBuildApp();
+    const app = await buildApp();
+    const adminHeaders = { cookie: cookieFrom(await login(app, "admin", "admin123")) };
+    for (const url of ["/api/users?page=0", "/api/users?pageSize=101"]) {
+      expect((await app.inject({ method: "GET", url, headers: adminHeaders })).statusCode).toBe(400);
     }
     await app.close();
   });

@@ -14,6 +14,11 @@ const body = z.object({
   enabled: z.boolean().optional(),
 }).strict();
 const idParams = z.object({ id: z.string().uuid() });
+const listQuery = z.object({
+  q: z.string().trim().min(1).max(200).optional(),
+  page: z.coerce.number().int().min(1).max(100000).default(1),
+  pageSize: z.coerce.number().int().min(1).max(100).default(50),
+}).strict();
 const isNotFound = (error: unknown) => (error as { code?: string })?.code === "P2025";
 
 export async function deviceRoutes(app: FastifyInstance) {
@@ -22,7 +27,11 @@ export async function deviceRoutes(app: FastifyInstance) {
     const status = typeof candidate === "number" && candidate >= 400 && candidate < 500 ? candidate : 500;
     return reply.code(status).send({ error: status === 500 ? "Internal server error" : "Invalid request" });
   });
-  app.get("/api/devices", { preHandler: app.requireAuth }, async () => ({ devices: await listDevices() }));
+  app.get("/api/devices", { preHandler: app.requireAuth }, async (request, reply) => {
+    const parsed = listQuery.safeParse(request.query);
+    if (!parsed.success) return reply.code(400).send({ error: "Invalid query" });
+    return listDevices(parsed.data);
+  });
   app.get("/api/devices/:id", { preHandler: app.requireAuth }, async (request, reply) => {
     const params = idParams.safeParse(request.params);
     if (!params.success) return reply.code(400).send({ error: "Invalid id" });

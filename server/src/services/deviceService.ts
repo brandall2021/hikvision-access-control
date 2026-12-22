@@ -22,8 +22,23 @@ function toDeviceDto(device: Device) {
   };
 }
 
-export async function listDevices() {
-  return (await prisma.device.findMany({ orderBy: { createdAt: "asc" } })).map(toDeviceDto);
+export type DeviceQuery = { q?: string; page: number; pageSize: number };
+
+export async function listDevices(query: DeviceQuery) {
+  const where = query.q
+    ? {
+        OR: [
+          { name: { contains: query.q, mode: "insensitive" as const } },
+          { location: { contains: query.q, mode: "insensitive" as const } },
+          { ip: { contains: query.q, mode: "insensitive" as const } },
+        ],
+      }
+    : undefined;
+  const [rows, total] = await Promise.all([
+    prisma.device.findMany({ where, orderBy: { createdAt: "asc" }, skip: (query.page - 1) * query.pageSize, take: query.pageSize }),
+    prisma.device.count({ where }),
+  ]);
+  return { devices: rows.map(toDeviceDto), meta: { page: query.page, pageSize: query.pageSize, total } };
 }
 
 export async function findDevice(id: string) {

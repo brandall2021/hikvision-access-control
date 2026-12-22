@@ -19,15 +19,36 @@ const withRelations = (person: any, include?: any) => ({
   })),
 });
 
+function matchesOr(row: any, where: any) {
+  if (!where?.OR) return true;
+  return where.OR.some((clause: any) => Object.entries(clause).some(([key, value]: any) => {
+    const needle = String(value?.contains ?? "").toLowerCase();
+    return String(row?.[key] ?? "").toLowerCase().includes(needle);
+  }));
+}
+function applyQuery<T>(rows: T[], args: any = {}) {
+  let out = rows.filter((row) => matchesOr(row, args.where));
+  const total = out.length;
+  if (typeof args.skip === "number") out = out.slice(args.skip);
+  if (typeof args.take === "number") out = out.slice(0, args.take);
+  return { rows: out, total };
+}
+
 vi.mock("../db.js", () => {
   const prisma: any = {
     user: {
       findUnique: async ({ where }: any) => store.users.find((user) => user.id === where.id) ?? null,
     },
     person: {
-      findMany: async ({ include }: any) => {
+      findMany: async (args: any = {}) => {
         if (listFailure) throw listFailure;
-        return store.persons.map((person) => withRelations(person, include));
+        const rows = store.persons.map((person) => withRelations(person, args.include));
+        return applyQuery(rows, args).rows;
+      },
+      count: async (args: any = {}) => {
+        if (listFailure) throw listFailure;
+        const rows = store.persons.map((person) => withRelations(person, args.include));
+        return applyQuery(rows, args).total;
       },
       findUnique: async ({ where, include }: any) => {
         const person = store.persons.find((p) => where.id ? p.id === where.id : p.employeeNo === where.employeeNo);
@@ -322,6 +343,35 @@ describe("persons and cards", () => {
     const response = await app.inject({ method: "GET", url: "/api/persons", headers });
     expect(response.statusCode).toBe(500);
     expect(response.body).not.toContain("sensitive database details");
+    await app.close();
+  });
+
+  it("pagina y filtra personas por q", async () => {
+    const { app, headers } = await setup();
+    for (const [firstName, lastName] of [["Ana", "Lopez"], ["Ana", "Perez"], ["Ana", "Ruiz"], ["Ana", "Sosa"], ["Beto", "Gomez"]]) {
+      const r = await app.inject({ method: "POST", url: "/api/persons", headers, payload: { firstName, lastName } });
+      expect(r.statusCode).toBe(201);
+    }
+    const response = await app.inject({ method: "GET", url: "/api/persons?page=2&pageSize=2&q=Ana", headers });
+    expect(response.statusCode).toBe(200);
+    const body = response.json();
+    expect(body.persons).toHaveLength(2);
+    expect(body.meta).toEqual({ page: 2, pageSize: 2, total: 4 });
+    expect(body.persons.every((p: any) => p.firstName === "Ana")).toBe(true);
+
+    const first = await app.inject({ method: "GET", url: "/api/persons?page=1&pageSize=2&q=Ana", headers });
+    expect(first.statusCode).toBe(200);
+    expect(first.json().persons).toHaveLength(2);
+    expect(first.json().meta).toEqual({ page: 1, pageSize: 2, total: 4 });
+    await app.close();
+  });
+
+  it("rechaza parámetros de paginación inválidos en personas", async () => {
+    const { app, headers } = await setup();
+    for (const url of ["/api/persons?page=0", "/api/persons?pageSize=101", "/api/persons?page=-1", "/api/persons?pageSize=0"]) {
+      const response = await app.inject({ method: "GET", url, headers });
+      expect(response.statusCode).toBe(400);
+    }
     await app.close();
   });
 });

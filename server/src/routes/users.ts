@@ -22,6 +22,11 @@ const UpdateUserBody = z.object({
 });
 
 const IdParams = z.object({ id: z.string().uuid() });
+const listQuery = z.object({
+  q: z.string().trim().min(1).max(200).optional(),
+  page: z.coerce.number().int().min(1).max(100000).default(1),
+  pageSize: z.coerce.number().int().min(1).max(100).default(50),
+}).strict();
 
 function isUniqueViolation(err: unknown) {
   return (err as any)?.code === "P2002";
@@ -32,11 +37,19 @@ function isNotFound(err: unknown) {
 }
 
 export async function userRoutes(app: FastifyInstance) {
+  app.setErrorHandler((error, _request, reply) => {
+    const candidate = (error as { statusCode?: unknown }).statusCode;
+    const status = typeof candidate === "number" && candidate >= 400 && candidate < 500 ? candidate : 500;
+    return reply.code(status).send({ error: status === 500 ? "Internal server error" : "Invalid request" });
+  });
+
   app.get(
     "/api/users",
     { preHandler: app.requireRole("ADMIN") },
-    async () => {
-      return { users: await listUsers() };
+    async (request, reply) => {
+      const parsed = listQuery.safeParse(request.query);
+      if (!parsed.success) return reply.code(400).send({ error: "Invalid request" });
+      return listUsers(parsed.data);
     },
   );
 
