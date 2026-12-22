@@ -16,7 +16,11 @@ function decryptLegacy(payload: string, secret: string): string {
     throw new Error("invalid encrypted payload");
   }
 
-  const decipher = createDecipheriv("aes-256-gcm", legacyDeriveKey(secret), Buffer.from(ivB64, "base64"));
+  const decipher = createDecipheriv(
+    "aes-256-gcm",
+    legacyDeriveKey(secret),
+    Buffer.from(ivB64, "base64"),
+  );
   decipher.setAuthTag(Buffer.from(tagB64, "base64"));
 
   const plaintext = Buffer.concat([

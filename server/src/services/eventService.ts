@@ -9,10 +9,26 @@ import { classifyEvent } from "../integrations/hikvision/mapper.js";
 import { OverflowJsonNumber } from "../integrations/hikvision/jsonNumbers.js";
 import { notifyQuarantineCreated } from "./notificationService.js";
 
-type EventFilters = { from?: Date; to?: Date; deviceId?: string; personId?: string; result?: AccessEventResult; q?: string; page: number; pageSize: number };
-const text = (value: unknown): string | null => typeof value === "string" && value.trim() ? value.trim() : typeof value === "number" && Number.isFinite(value) ? String(value) : null;
+type EventFilters = {
+  from?: Date;
+  to?: Date;
+  deviceId?: string;
+  personId?: string;
+  result?: AccessEventResult;
+  q?: string;
+  page: number;
+  pageSize: number;
+};
+const text = (value: unknown): string | null =>
+  typeof value === "string" && value.trim()
+    ? value.trim()
+    : typeof value === "number" && Number.isFinite(value)
+      ? String(value)
+      : null;
 const deviceTimestampToDate = (timestamp: string, offsetMinutes: number) => {
-  const parsed = new Date(/(?:[zZ]|[+-]\d{2}:\d{2})$/.test(timestamp) ? timestamp : `${timestamp}Z`);
+  const parsed = new Date(
+    /(?:[zZ]|[+-]\d{2}:\d{2})$/.test(timestamp) ? timestamp : `${timestamp}Z`,
+  );
   return new Date(parsed.getTime() - offsetMinutes * 60_000);
 };
 
@@ -22,7 +38,10 @@ function stableJson(value: unknown): string {
   const parts: string[] = [];
   while (stack.length) {
     const part = stack.pop()!;
-    if ("token" in part) { parts.push(part.token); continue; }
+    if ("token" in part) {
+      parts.push(part.token);
+      continue;
+    }
     const current = part.value;
     if (Array.isArray(current)) {
       parts.push("[");
@@ -55,7 +74,10 @@ function taggedJson(value: unknown): string {
   const parts: string[] = [];
   while (stack.length) {
     const part = stack.pop()!;
-    if ("token" in part) { parts.push(part.token); continue; }
+    if ("token" in part) {
+      parts.push(part.token);
+      continue;
+    }
     const current = part.value;
     if (current instanceof OverflowJsonNumber) {
       parts.push(`["nonfinite-json-number",${JSON.stringify(current.source)}]`);
@@ -72,11 +94,21 @@ function taggedJson(value: unknown): string {
       parts.push('["object",[');
       stack.push({ token: "]]" });
       for (let i = keys.length - 1; i >= 0; i--) {
-        stack.push({ token: "]" }, { value: object[keys[i]] }, { token: "," }, { token: JSON.stringify(keys[i]) }, { token: "[" });
+        stack.push(
+          { token: "]" },
+          { value: object[keys[i]] },
+          { token: "," },
+          { token: JSON.stringify(keys[i]) },
+          { token: "[" },
+        );
         if (i > 0) stack.push({ token: "," });
       }
     } else if (typeof current === "number" && !Number.isFinite(current)) {
-      const kind = Number.isNaN(current) ? "nan" : current > 0 ? "positive-infinity" : "negative-infinity";
+      const kind = Number.isNaN(current)
+        ? "nan"
+        : current > 0
+          ? "positive-infinity"
+          : "negative-infinity";
       parts.push(`["nonfinite",${JSON.stringify(kind)}]`);
     } else if (current === null) {
       parts.push('["null"]');
@@ -90,14 +122,19 @@ function taggedJson(value: unknown): string {
 // Keep Prisma and PostgreSQL JSON serialization safely shallow. The complete
 // canonical JSON remains recoverable in a string in the quarantine record.
 function unsafeJsonReason(value: unknown): string | null {
-  const unsafeText = /\u0000|[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+  // Intentionally detects PostgreSQL JSONB-incompatible control/surrogate characters.
+  const unsafeText =
+    // eslint-disable-next-line no-control-regex
+    /\u0000|[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
   const stack: { value: unknown; depth: number }[] = [{ value, depth: 0 }];
   let reason: string | null = null;
   while (stack.length) {
     const current = stack.pop()!;
     if (current.value instanceof OverflowJsonNumber) return "Event contains non-finite number";
-    if (typeof current.value === "number" && !Number.isFinite(current.value)) return "Event contains non-finite number";
-    if (typeof current.value === "string" && unsafeText.test(current.value)) reason ??= "Event contains JSON incompatible with database";
+    if (typeof current.value === "number" && !Number.isFinite(current.value))
+      return "Event contains non-finite number";
+    if (typeof current.value === "string" && unsafeText.test(current.value))
+      reason ??= "Event contains JSON incompatible with database";
     if (!current.value || typeof current.value !== "object") continue;
     if (current.depth >= 100) reason ??= "Event nesting exceeds safe limit";
     for (const [key, child] of Object.entries(current.value)) {
@@ -115,9 +152,14 @@ export async function ingestEvents(deviceId: string, rawEvents: unknown[]) {
       const hasNonFinite = unsafeReason === "Event contains non-finite number";
       const encoding = hasNonFinite ? "tagged-json-v1" : "canonical-json-text";
       const json = hasNonFinite ? taggedJson(item) : stableJson(item);
-      const dedupeKey = createHash("sha256").update(JSON.stringify(deviceId)).update(hasNonFinite ? "tagged-json-v1:" : "").update(json).digest("hex");
+      const dedupeKey = createHash("sha256")
+        .update(JSON.stringify(deviceId))
+        .update(hasNonFinite ? "tagged-json-v1:" : "")
+        .update(json)
+        .digest("hex");
       const quarantine = await prisma.eventQuarantine.upsert({
-        where: { dedupeKey }, update: {},
+        where: { dedupeKey },
+        update: {},
         create: { deviceId, dedupeKey, error: unsafeReason, rawPayload: { encoding, json } },
       });
       try {
@@ -127,12 +169,24 @@ export async function ingestEvents(deviceId: string, rawEvents: unknown[]) {
       }
       continue;
     }
-    const raw = item && typeof item === "object" && !Array.isArray(item) ? item as Record<string, unknown> : null;
+    const raw =
+      item && typeof item === "object" && !Array.isArray(item)
+        ? (item as Record<string, unknown>)
+        : null;
     if (!raw) {
-      const dedupeKey = createHash("sha256").update(JSON.stringify(deviceId)).update(stableJson(item)).digest("hex");
+      const dedupeKey = createHash("sha256")
+        .update(JSON.stringify(deviceId))
+        .update(stableJson(item))
+        .digest("hex");
       const quarantine = await prisma.eventQuarantine.upsert({
-        where: { dedupeKey }, update: {},
-        create: { deviceId, dedupeKey, error: "Invalid event record", rawPayload: item === null ? Prisma.JsonNull : item as Prisma.InputJsonValue },
+        where: { dedupeKey },
+        update: {},
+        create: {
+          deviceId,
+          dedupeKey,
+          error: "Invalid event record",
+          rawPayload: item === null ? Prisma.JsonNull : (item as Prisma.InputJsonValue),
+        },
       });
       try {
         await notifyQuarantineCreated({ deviceId, timestamp: quarantine.createdAt });
@@ -142,14 +196,25 @@ export async function ingestEvents(deviceId: string, rawEvents: unknown[]) {
       continue;
     }
     const timestamp = text(raw.time);
-    const eventTime = timestamp ? deviceTimestampToDate(timestamp, env.DEVICE_EVENT_TIMEZONE_OFFSET_MINUTES) : new Date(NaN);
+    const eventTime = timestamp
+      ? deviceTimestampToDate(timestamp, env.DEVICE_EVENT_TIMEZONE_OFFSET_MINUTES)
+      : new Date(NaN);
     // Not verified against hardware; applies the configured device offset when
     // converting the device-local timestamp to UTC.
     if (!timestamp || !Number.isFinite(eventTime.getTime())) {
-      const dedupeKey = createHash("sha256").update(JSON.stringify(deviceId)).update(stableJson(raw)).digest("hex");
+      const dedupeKey = createHash("sha256")
+        .update(JSON.stringify(deviceId))
+        .update(stableJson(raw))
+        .digest("hex");
       const quarantine = await prisma.eventQuarantine.upsert({
-        where: { dedupeKey }, update: {},
-        create: { deviceId, dedupeKey, error: "Invalid event timestamp", rawPayload: raw as Prisma.InputJsonObject },
+        where: { dedupeKey },
+        update: {},
+        create: {
+          deviceId,
+          dedupeKey,
+          error: "Invalid event timestamp",
+          rawPayload: raw as Prisma.InputJsonObject,
+        },
       });
       try {
         await notifyQuarantineCreated({ deviceId, timestamp: quarantine.createdAt });
@@ -161,22 +226,44 @@ export async function ingestEvents(deviceId: string, rawEvents: unknown[]) {
     const inputCard = text(raw.cardNo);
     let cardNo: string | null = null;
     if (inputCard && isValidCardNo(inputCard)) cardNo = normalizeCardNo(inputCard);
-    const card = cardNo ? await prisma.card.findUnique({ where: { cardNoNormalized: cardNo }, select: { personId: true } }) : null;
+    const card = cardNo
+      ? await prisma.card.findUnique({
+          where: { cardNoNormalized: cardNo },
+          select: { personId: true },
+        })
+      : null;
     const major = text(raw.major);
     const minor = text(raw.minor);
     const serial = text(raw.serialNo) ?? text(raw.id);
     // Include event type and door to avoid collapsing distinct simultaneous
     // events when firmware omits serial numbers.
     const cardKey = cardNo ?? (raw.cardNo == null ? null : { invalidCard: stableJson(raw.cardNo) });
-    const key = [deviceId, eventTime.toISOString(), cardKey, serial, major, minor, text(raw.doorNo), text(raw.verifyMode)];
+    const key = [
+      deviceId,
+      eventTime.toISOString(),
+      cardKey,
+      serial,
+      major,
+      minor,
+      text(raw.doorNo),
+      text(raw.verifyMode),
+    ];
     const dedupeKey = createHash("sha256").update(JSON.stringify(key)).digest("hex");
     await prisma.accessEvent.upsert({
-      where: { dedupeKey }, update: {},
+      where: { dedupeKey },
+      update: {},
       create: {
-        deviceId, personId: card?.personId ?? null, cardNo, eventTime,
-        eventType: classifyEvent(Number(major), Number(minor)), eventCode: minor, door: text(raw.doorNo),
-        verifyMode: text(raw.verifyMode), result: "UNKNOWN",
-        rawPayload: raw as Prisma.InputJsonObject, dedupeKey,
+        deviceId,
+        personId: card?.personId ?? null,
+        cardNo,
+        eventTime,
+        eventType: classifyEvent(Number(major), Number(minor)),
+        eventCode: minor,
+        door: text(raw.doorNo),
+        verifyMode: text(raw.verifyMode),
+        result: "UNKNOWN",
+        rawPayload: raw as Prisma.InputJsonObject,
+        dedupeKey,
       },
     });
   }
@@ -185,7 +272,9 @@ export async function ingestEvents(deviceId: string, rawEvents: unknown[]) {
 export async function pollDeviceEvents(deviceId: string, now = new Date()) {
   const device = await prisma.device.findUnique({ where: { id: deviceId } });
   if (!device || !device.enabled) return;
-  const startTime = device.eventSearchStartAt ?? (device.lastEventAt ? new Date(device.lastEventAt.getTime() - 1000) : now);
+  const startTime =
+    device.eventSearchStartAt ??
+    (device.lastEventAt ? new Date(device.lastEventAt.getTime() - 1000) : now);
   const endTime = device.eventSearchEndAt ?? now;
   const searchId = device.eventSearchId ?? randomUUID();
   const startPosition = device.eventSearchPosition ?? 0;
@@ -193,24 +282,56 @@ export async function pollDeviceEvents(deviceId: string, now = new Date()) {
   if (!device.eventSearchStartAt || !device.eventSearchEndAt || !device.eventSearchId) {
     await prisma.device.update({
       where: { id: deviceId },
-      data: { eventSearchStartAt: startTime, eventSearchEndAt: endTime, eventSearchId: searchId, eventSearchPosition: startPosition },
+      data: {
+        eventSearchStartAt: startTime,
+        eventSearchEndAt: endTime,
+        eventSearchId: searchId,
+        eventSearchPosition: startPosition,
+      },
     });
   }
-  const batch = await fetchAcsEvents(clientForDevice(device), { startTime, endTime, searchId, startPosition, maxResults: 100, maxPages: 2 });
+  const batch = await fetchAcsEvents(clientForDevice(device), {
+    startTime,
+    endTime,
+    searchId,
+    startPosition,
+    maxResults: 100,
+    maxPages: 2,
+  });
   await ingestEvents(deviceId, batch.events);
   if (batch.nextPosition !== null) {
-    await prisma.device.update({ where: { id: deviceId }, data: { eventSearchPosition: batch.nextPosition, lastSeenAt: now, lastError: null } });
+    await prisma.device.update({
+      where: { id: deviceId },
+      data: { eventSearchPosition: batch.nextPosition, lastSeenAt: now, lastError: null },
+    });
   } else {
     await prisma.device.update({
       where: { id: deviceId },
-      data: { lastEventAt: endTime, eventSearchStartAt: null, eventSearchEndAt: null, eventSearchId: null, eventSearchPosition: 0, lastSeenAt: now, lastError: null },
+      data: {
+        lastEventAt: endTime,
+        eventSearchStartAt: null,
+        eventSearchEndAt: null,
+        eventSearchId: null,
+        eventSearchPosition: 0,
+        lastSeenAt: now,
+        lastError: null,
+      },
     });
   }
 }
 
 const safeSelect = {
-  id: true, deviceId: true, personId: true, cardNo: true, eventTime: true, eventType: true,
-  eventCode: true, door: true, verifyMode: true, result: true, createdAt: true,
+  id: true,
+  deviceId: true,
+  personId: true,
+  cardNo: true,
+  eventTime: true,
+  eventType: true,
+  eventCode: true,
+  door: true,
+  verifyMode: true,
+  result: true,
+  createdAt: true,
   device: { select: { id: true, name: true, location: true } },
   person: { select: { id: true, firstName: true, lastName: true, employeeNo: true } },
 } satisfies Prisma.AccessEventSelect;
@@ -219,24 +340,48 @@ export async function listEvents(filters: EventFilters) {
   const { from, to, deviceId, personId, result, q, page, pageSize } = filters;
   if (result && result !== "UNKNOWN") return { events: [], total: 0, page, pageSize };
   const where: Prisma.AccessEventWhereInput = {
-    ...(from || to ? { eventTime: { ...(from ? { gte: from } : {}), ...(to ? { lte: to } : {}) } } : {}),
-    ...(deviceId ? { deviceId } : {}), ...(personId ? { personId } : {}),
-    ...(q ? { OR: [
-      { cardNo: { contains: q, mode: "insensitive" } }, { device: { name: { contains: q, mode: "insensitive" } } },
-      { person: { firstName: { contains: q, mode: "insensitive" } } }, { person: { lastName: { contains: q, mode: "insensitive" } } },
-      { person: { employeeNo: { contains: q, mode: "insensitive" } } },
-    ] } : {}),
+    ...(from || to
+      ? { eventTime: { ...(from ? { gte: from } : {}), ...(to ? { lte: to } : {}) } }
+      : {}),
+    ...(deviceId ? { deviceId } : {}),
+    ...(personId ? { personId } : {}),
+    ...(q
+      ? {
+          OR: [
+            { cardNo: { contains: q, mode: "insensitive" } },
+            { device: { name: { contains: q, mode: "insensitive" } } },
+            { person: { firstName: { contains: q, mode: "insensitive" } } },
+            { person: { lastName: { contains: q, mode: "insensitive" } } },
+            { person: { employeeNo: { contains: q, mode: "insensitive" } } },
+          ],
+        }
+      : {}),
   };
   const [events, total] = await Promise.all([
-    prisma.accessEvent.findMany({ where, select: safeSelect, orderBy: [{ eventTime: "desc" }, { id: "desc" }], skip: (page - 1) * pageSize, take: pageSize }),
+    prisma.accessEvent.findMany({
+      where,
+      select: safeSelect,
+      orderBy: [{ eventTime: "desc" }, { id: "desc" }],
+      skip: (page - 1) * pageSize,
+      take: pageSize,
+    }),
     prisma.accessEvent.count({ where }),
   ]);
-  return { events: events.map((event) => ({ ...event, result: "UNKNOWN" as const })), total, page, pageSize };
+  return {
+    events: events.map((event) => ({ ...event, result: "UNKNOWN" as const })),
+    total,
+    page,
+    pageSize,
+  };
 }
 
 export async function eventSummary(now = new Date()) {
   const from = new Date(now.getTime() - 24 * 60 * 60 * 1000);
-  const groups = await prisma.accessEvent.groupBy({ by: ["result"], where: { eventTime: { gte: from, lte: now } }, _count: { _all: true } });
+  const groups = await prisma.accessEvent.groupBy({
+    by: ["result"],
+    where: { eventTime: { gte: from, lte: now } },
+    _count: { _all: true },
+  });
   const counts: Record<AccessEventResult, number> = { GRANTED: 0, DENIED: 0, ALARM: 0, UNKNOWN: 0 };
   for (const group of groups) counts.UNKNOWN += group._count._all;
   return { from, to: now, counts, total: Object.values(counts).reduce((a, b) => a + b, 0) };
@@ -248,13 +393,15 @@ export async function listQuarantine(filters: QuarantineFilters) {
   const { deviceId, q, page, pageSize } = filters;
   const where: Prisma.EventQuarantineWhereInput = {
     ...(deviceId ? { deviceId } : {}),
-    ...(q ? {
-      OR: [
-        { error: { contains: q, mode: "insensitive" } },
-        { device: { name: { contains: q, mode: "insensitive" } } },
-        { device: { location: { contains: q, mode: "insensitive" } } },
-      ],
-    } : {}),
+    ...(q
+      ? {
+          OR: [
+            { error: { contains: q, mode: "insensitive" } },
+            { device: { name: { contains: q, mode: "insensitive" } } },
+            { device: { location: { contains: q, mode: "insensitive" } } },
+          ],
+        }
+      : {}),
   };
   const [items, total] = await Promise.all([
     prisma.eventQuarantine.findMany({

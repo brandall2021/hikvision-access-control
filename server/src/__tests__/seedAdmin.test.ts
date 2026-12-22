@@ -63,15 +63,18 @@ describe("initial administrator", () => {
     expect(state.users[0].username).toBe("existing");
   });
 
-  it.each(["development", "test"])("warns and uses the development fallback in %s", async (mode) => {
-    vi.stubEnv("NODE_ENV", mode);
-    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-    const { seedAdminIfNone } = await import("../services/userService.js");
-    await seedAdminIfNone();
-    expect(state.users).toHaveLength(1);
-    expect(await verifyPassword("admin123", state.users[0].passwordHash)).toBe(true);
-    expect(warn).toHaveBeenCalled();
-  });
+  it.each(["development", "test"])(
+    "warns and uses the development fallback in %s",
+    async (mode) => {
+      vi.stubEnv("NODE_ENV", mode);
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+      const { seedAdminIfNone } = await import("../services/userService.js");
+      await seedAdminIfNone();
+      expect(state.users).toHaveLength(1);
+      expect(await verifyPassword("admin123", state.users[0].passwordHash)).toBe(true);
+      expect(warn).toHaveBeenCalled();
+    },
+  );
 
   it("does not use the fallback in another environment", async () => {
     vi.stubEnv("NODE_ENV", "staging");

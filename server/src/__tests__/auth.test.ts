@@ -60,9 +60,18 @@ vi.mock("../db.js", () => {
       findMany: async ({ orderBy, where, skip, take }: any = {}) => {
         let rows = [...store.users];
         if (where?.OR) {
-          rows = rows.filter((u) => where.OR.some((clause: any) => Object.entries(clause).some(([k, v]: any) => String((u as any)[k] ?? "").toLowerCase().includes(String(v?.contains ?? "").toLowerCase()))));
+          rows = rows.filter((u) =>
+            where.OR.some((clause: any) =>
+              Object.entries(clause).some(([k, v]: any) =>
+                String((u as any)[k] ?? "")
+                  .toLowerCase()
+                  .includes(String(v?.contains ?? "").toLowerCase()),
+              ),
+            ),
+          );
         }
-        if (orderBy?.createdAt === "asc") rows.sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime());
+        if (orderBy?.createdAt === "asc")
+          rows.sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime());
         if (typeof skip === "number") rows = rows.slice(skip);
         if (typeof take === "number") rows = rows.slice(0, take);
         return rows;
@@ -87,7 +96,11 @@ vi.mock("../db.js", () => {
         const idx = store.users.findIndex((u) => u.id === where.id);
         if (idx < 0) throw prismaError("P2025");
         const patch = { ...data };
-        if (patch.tokenVersion && typeof patch.tokenVersion === "object" && typeof patch.tokenVersion.increment === "number") {
+        if (
+          patch.tokenVersion &&
+          typeof patch.tokenVersion === "object" &&
+          typeof patch.tokenVersion.increment === "number"
+        ) {
           patch.tokenVersion = (store.users[idx].tokenVersion ?? 0) + patch.tokenVersion.increment;
         }
         store.users[idx] = { ...store.users[idx], ...patch, updatedAt: new Date() };
@@ -102,7 +115,15 @@ vi.mock("../db.js", () => {
       count: async ({ where }: any = {}) => {
         let rows = [...store.users];
         if (where?.OR) {
-          rows = rows.filter((u) => where.OR.some((clause: any) => Object.entries(clause).some(([k, v]: any) => String((u as any)[k] ?? "").toLowerCase().includes(String(v?.contains ?? "").toLowerCase()))));
+          rows = rows.filter((u) =>
+            where.OR.some((clause: any) =>
+              Object.entries(clause).some(([k, v]: any) =>
+                String((u as any)[k] ?? "")
+                  .toLowerCase()
+                  .includes(String(v?.contains ?? "").toLowerCase()),
+              ),
+            ),
+          );
         }
         return rows.length;
       },
@@ -235,7 +256,12 @@ describe("auth", () => {
     const me = async (cookie: string) =>
       app.inject({ method: "GET", url: "/api/auth/me", headers: { cookie } });
     const patch = (payload: Record<string, unknown>) =>
-      app.inject({ method: "PATCH", url: `/api/users/${operatorId}`, headers: adminHeaders, payload });
+      app.inject({
+        method: "PATCH",
+        url: `/api/users/${operatorId}`,
+        headers: adminHeaders,
+        payload,
+      });
 
     let cookie = await session();
     expect((await me(cookie)).statusCode).toBe(200);
@@ -444,7 +470,13 @@ describe("auth", () => {
     const admin = await seedAdmin();
     const buildApp = await getBuildApp();
     const app = await buildApp();
-    const token = app.jwt.sign({ id: admin.id, sub: admin.id, username: admin.username, role: admin.role, exp: Math.floor(Date.now() / 1000) - 60 });
+    const token = app.jwt.sign({
+      id: admin.id,
+      sub: admin.id,
+      username: admin.username,
+      role: admin.role,
+      exp: Math.floor(Date.now() / 1000) - 60,
+    });
     for (const headers of [{}, { cookie: `session=${token}` }]) {
       const logout = await app.inject({ method: "POST", url: "/api/auth/logout", headers });
       expect(logout.statusCode).toBe(200);
@@ -544,9 +576,7 @@ describe("auth", () => {
     expect(cookieHeader).not.toContain("Secure");
 
     const token = cookieFrom(res).slice("session=".length);
-    const payload = JSON.parse(
-      Buffer.from(token.split(".")[1], "base64url").toString("utf8"),
-    );
+    const payload = JSON.parse(Buffer.from(token.split(".")[1], "base64url").toString("utf8"));
     expect(payload.id).toBe(admin.id);
     expect(payload.sub).toBe(admin.id);
     expect(payload.exp - payload.iat).toBe(28800);
@@ -575,12 +605,26 @@ describe("auth", () => {
     await seedAdmin();
     const extra = ["Ana", "Alberto", "Bea"];
     for (const name of extra) {
-      store.users.push({ id: uuid(), name, username: name.toLowerCase(), passwordHash: await hashPassword("viewer123"), role: "VIEWER", active: true, tokenVersion: 0, createdAt: new Date(), updatedAt: new Date() });
+      store.users.push({
+        id: uuid(),
+        name,
+        username: name.toLowerCase(),
+        passwordHash: await hashPassword("viewer123"),
+        role: "VIEWER",
+        active: true,
+        tokenVersion: 0,
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      });
     }
     const buildApp = await getBuildApp();
     const app = await buildApp();
     const adminHeaders = { cookie: cookieFrom(await login(app, "admin", "admin123")) };
-    const res = await app.inject({ method: "GET", url: "/api/users?page=1&pageSize=2&q=a", headers: adminHeaders });
+    const res = await app.inject({
+      method: "GET",
+      url: "/api/users?page=1&pageSize=2&q=a",
+      headers: adminHeaders,
+    });
     expect(res.statusCode).toBe(200);
     const body = res.json();
     expect(body.users).toHaveLength(2);
@@ -595,7 +639,9 @@ describe("auth", () => {
     const app = await buildApp();
     const adminHeaders = { cookie: cookieFrom(await login(app, "admin", "admin123")) };
     for (const url of ["/api/users?page=0", "/api/users?pageSize=101"]) {
-      expect((await app.inject({ method: "GET", url, headers: adminHeaders })).statusCode).toBe(400);
+      expect((await app.inject({ method: "GET", url, headers: adminHeaders })).statusCode).toBe(
+        400,
+      );
     }
     await app.close();
   });

@@ -1,0 +1,1084 @@
+openapi: 3.1.0
+info:
+  title: Hikvision Access Control API
+  version: 0.2.0
+  description: |
+    Consola de estado deseado para Control de Acceso. Las escrituras a terminales
+    Hikvision están bloqueadas (fail-closed) hasta verificar hardware; el estado
+    del sync queda en `PENDING` o `ERROR` y los eventos se clasifican `UNKNOWN`
+    salvo que se configure `EVENT_CLASSIFICATION_MAP`.
+    La autenticación usa una cookie de sesión `session` (JWT HS, 8 h, httpOnly,
+    SameSite=Lax, Secure en producción) con `ver` comparado contra
+    `User.tokenVersion` en cada request.
+servers:
+  - url: /
+security:
+  - sessionCookie: []
+tags:
+  - name: Salud
+  - name: Autenticación
+  - name: Usuarios
+  - name: Personas
+  - name: Dispositivos
+  - name: Horarios
+  - name: Reglas de acceso
+  - name: Sincronización
+  - name: Eventos
+  - name: Cuarentena
+  - name: Auditoría
+  - name: Notificaciones
+
+components:
+  securitySchemes:
+    sessionCookie:
+      type: apiKey
+      in: cookie
+      name: session
+  parameters:
+    Page:
+      name: page
+      in: query
+      schema: { type: integer, minimum: 1, maximum: 100000, default: 1 }
+    PageSize:
+      name: pageSize
+      in: query
+      schema: { type: integer, minimum: 1, maximum: 100, default: 50 }
+    Query:
+      name: q
+      in: query
+      schema: { type: string, minLength: 1, maxLength: 200 }
+    Id:
+      name: id
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+  schemas:
+    Error:
+      type: object
+      properties:
+        error: { type: string }
+      required: [error]
+    Meta:
+      type: object
+      properties:
+        page: { type: integer }
+        pageSize: { type: integer }
+        total: { type: integer }
+      required: [page, pageSize, total]
+    Role:
+      type: string
+      enum: [ADMIN, OPERATOR, VIEWER]
+    User:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string }
+        username: { type: string }
+        role: { $ref: '#/components/schemas/Role' }
+        active: { type: boolean }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+      required: [id, name, username, role, active]
+    Device:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string }
+        location: { type: [string, 'null'] }
+        ip: { type: string }
+        port: { type: integer, minimum: 1, maximum: 65535 }
+        protocol: { type: string, enum: [HTTP, HTTPS] }
+        enabled: { type: boolean }
+        lastSeenAt: { type: [string, 'null'], format: date-time }
+        lastSyncAt: { type: [string, 'null'], format: date-time }
+        lastError: { type: [string, 'null'] }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+      required: [id, name, ip, port, protocol, enabled]
+    Window:
+      type: object
+      properties:
+        dayOfWeek: { type: integer, minimum: 0, maximum: 6 }
+        startTime: { type: string, pattern: '^([01]\d|2[0-3]):[0-5]\d$' }
+        endTime: { type: string, pattern: '^([01]\d|2[0-3]):[0-5]\d$' }
+      required: [dayOfWeek, startTime, endTime]
+    Schedule:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string }
+        description: { type: [string, 'null'] }
+        windows:
+          type: array
+          items: { $ref: '#/components/schemas/Window' }
+      required: [id, name, windows]
+    AccessRule:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        personId: { type: string, format: uuid }
+        deviceId: { type: string, format: uuid }
+        scheduleId: { type: string, format: uuid }
+        enabled: { type: boolean }
+        device: { type: object }
+        schedule: { $ref: '#/components/schemas/Schedule' }
+      required: [id, personId, deviceId, scheduleId, enabled]
+    Card:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        personId: { type: string, format: uuid }
+        cardNo: { type: string }
+        type: { type: string }
+        active: { type: boolean }
+      required: [id, personId, cardNo, active]
+    Person:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        firstName: { type: string }
+        lastName: { type: string }
+        document: { type: [string, 'null'] }
+        employeeNo: { type: string }
+        active: { type: boolean }
+        notes: { type: [string, 'null'] }
+        cards:
+          type: array
+          items: { $ref: '#/components/schemas/Card' }
+        accessRules:
+          type: array
+          items: { $ref: '#/components/schemas/AccessRule' }
+        accessSummary:
+          type: array
+          items:
+            type: object
+            properties:
+              device: { type: object }
+              schedule: { $ref: '#/components/schemas/Schedule' }
+      required: [id, firstName, lastName, employeeNo, active]
+    SyncStatus:
+      type: string
+      enum: [PENDING, ERROR]
+    Sync:
+      type: object
+      properties:
+        personId: { type: string, format: uuid }
+        deviceId: { type: string, format: uuid }
+        status: { $ref: '#/components/schemas/SyncStatus' }
+        lastSyncAt: { type: [string, 'null'], format: date-time }
+        lastError: { type: [string, 'null'] }
+    AccessEventResult:
+      type: string
+      enum: [GRANTED, DENIED, ALARM, UNKNOWN]
+    AccessEvent:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        eventTime: { type: string, format: date-time }
+        deviceId: { type: string, format: uuid }
+        device: { type: object, properties: { name: { type: string } } }
+        personId: { type: [string, 'null'], format: uuid }
+        person: { type: ['null', object], properties: { firstName: { type: string }, lastName: { type: string } } }
+        cardNo: { type: [string, 'null'] }
+        result: { $ref: '#/components/schemas/AccessEventResult' }
+    QuarantineItem:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        deviceId: { type: string, format: uuid }
+        error: { type: string }
+        rawPayload: { description: 'JSON de origen; solo ADMIN, dato sensible' }
+        device:
+          type: object
+          properties:
+            id: { type: string, format: uuid }
+            name: { type: string }
+            location: { type: [string, 'null'] }
+        createdAt: { type: string, format: date-time }
+    AuditItem:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        actorUserId: { type: [string, 'null'], format: uuid }
+        actorUser:
+          type: ['null', object]
+          properties:
+            id: { type: string, format: uuid }
+            username: { type: string }
+            name: { type: string }
+        action: { type: string }
+        entity: { type: string }
+        entityId: { type: [string, 'null'] }
+        detail: { description: 'JSON sanitizado sin secretos' }
+        createdAt: { type: string, format: date-time }
+    Notification:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        type: { type: string }
+        title: { type: string }
+        body: { type: string }
+        entityType: { type: [string, 'null'] }
+        entityId: { type: [string, 'null'] }
+        read: { type: boolean }
+        createdAt: { type: string, format: date-time }
+  responses:
+    BadRequest:
+      description: Solicitud inválida (esquema/params)
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    Unauthorized:
+      description: Sin sesión válida o token invalidado por `tokenVersion`
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    Forbidden:
+      description: Rol insuficiente
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    NotFound:
+      description: Recurso inexistente
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    Conflict:
+      description: Conflicto de unicidad o recurso en uso
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+
+paths:
+  /api/health:
+    get:
+      tags: [Salud]
+      security: []
+      summary: Estado del servicio
+      responses:
+        '200':
+          description: Servicio activo
+          content:
+            application/json:
+              schema:
+                type: object
+                properties: { ok: { const: true } }
+
+  /api/auth/login:
+    post:
+      tags: [Autenticación]
+      security: []
+      summary: Iniciar sesión y emitir cookie `session` con `ver`
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [username, password]
+              properties:
+                username: { type: string, minLength: 1 }
+                password: { type: string, minLength: 1 }
+      responses:
+        '200':
+          description: Sesión creada
+          content:
+            application/json:
+              schema:
+                type: object
+                properties: { user: { $ref: '#/components/schemas/User' } }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/auth/logout:
+    post:
+      tags: [Autenticación]
+      summary: Cerrar sesión (idempotente)
+      responses:
+        '200':
+          description: Cookie eliminada
+          content:
+            application/json:
+              schema:
+                type: object
+                properties: { ok: { const: true } }
+  /api/auth/me:
+    get:
+      tags: [Autenticación]
+      summary: Usuario autenticado actual
+      responses:
+        '200':
+          description: Usuario activo
+          content:
+            application/json:
+              schema:
+                type: object
+                properties: { user: { $ref: '#/components/schemas/User' } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+
+  /api/users:
+    get:
+      tags: [Usuarios]
+      summary: Listar usuarios (ADMIN)
+      parameters:
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/PageSize'
+        - $ref: '#/components/parameters/Query'
+      responses:
+        '200':
+          description: Lista paginada
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  users:
+                    type: array
+                    items: { $ref: '#/components/schemas/User' }
+                  meta: { $ref: '#/components/schemas/Meta' }
+                required: [users, meta]
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+    post:
+      tags: [Usuarios]
+      summary: Crear usuario (ADMIN)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, username, password, role]
+              properties:
+                name: { type: string, minLength: 1 }
+                username: { type: string, minLength: 1 }
+                password: { type: string, minLength: 6 }
+                role: { $ref: '#/components/schemas/Role' }
+                active: { type: boolean }
+      responses:
+        '201':
+          description: Usuario creado
+          content:
+            application/json:
+              schema:
+                type: object
+                properties: { user: { $ref: '#/components/schemas/User' } }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409': { $ref: '#/components/responses/Conflict' }
+  /api/users/{id}:
+    parameters:
+      - $ref: '#/components/parameters/Id'
+    patch:
+      tags: [Usuarios]
+      summary: Actualizar usuario (ADMIN); incrementa `tokenVersion` si cambia password/rol/activo
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                name: { type: string, minLength: 1 }
+                username: { type: string, minLength: 1 }
+                password: { type: string, minLength: 6 }
+                role: { $ref: '#/components/schemas/Role' }
+                active: { type: boolean }
+      responses:
+        '200':
+          description: Usuario actualizado
+          content:
+            application/json:
+              schema:
+                type: object
+                properties: { user: { $ref: '#/components/schemas/User' } }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+    delete:
+      tags: [Usuarios]
+      summary: Eliminar usuario (ADMIN; no permite eliminarse a sí mismo)
+      responses:
+        '200':
+          description: Usuario eliminado
+          content:
+            application/json:
+              schema:
+                type: object
+                properties: { ok: { const: true } }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /api/persons:
+    get:
+      tags: [Personas]
+      summary: Listar personas (autenticado)
+      parameters:
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/PageSize'
+        - $ref: '#/components/parameters/Query'
+      responses:
+        '200':
+          description: Lista paginada
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  persons:
+                    type: array
+                    items: { $ref: '#/components/schemas/Person' }
+                  meta: { $ref: '#/components/schemas/Meta' }
+                required: [persons, meta]
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+    post:
+      tags: [Personas]
+      summary: Crear persona (ADMIN, OPERATOR)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [firstName, lastName]
+              properties:
+                firstName: { type: string, minLength: 1 }
+                lastName: { type: string, minLength: 1 }
+                document: { type: [string, 'null'] }
+                notes: { type: [string, 'null'] }
+                active: { type: boolean }
+      responses:
+        '201':
+          description: Persona creada
+          content:
+            application/json:
+              schema:
+                type: object
+                properties: { person: { $ref: '#/components/schemas/Person' } }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+  /api/persons/{id}:
+    parameters:
+      - $ref: '#/components/parameters/Id'
+    get:
+      tags: [Personas]
+      summary: Obtener persona
+      responses:
+        '200':
+          description: Persona
+          content:
+            application/json:
+              schema:
+                type: object
+                properties: { person: { $ref: '#/components/schemas/Person' } }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    put:
+      tags: [Personas]
+      summary: Actualizar persona (ADMIN, OPERATOR)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                firstName: { type: string, minLength: 1 }
+                lastName: { type: string, minLength: 1 }
+                document: { type: [string, 'null'] }
+                notes: { type: [string, 'null'] }
+                active: { type: boolean }
+      responses:
+        '200':
+          description: Persona actualizada
+          content:
+            application/json:
+              schema:
+                type: object
+                properties: { person: { $ref: '#/components/schemas/Person' } }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    delete:
+      tags: [Personas]
+      summary: Desactivar persona (ADMIN, OPERATOR)
+      responses:
+        '200':
+          description: Persona desactivada
+          content:
+            application/json:
+              schema:
+                type: object
+                properties: { ok: { const: true } }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /api/persons/{id}/cards:
+    parameters:
+      - $ref: '#/components/parameters/Id'
+    post:
+      tags: [Personas]
+      summary: Asignar tarjeta (ADMIN, OPERATOR)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [cardNo]
+              properties:
+                cardNo: { type: string }
+                type: { type: string }
+      responses:
+        '201':
+          description: Tarjeta creada
+          content:
+            application/json:
+              schema:
+                type: object
+                properties: { card: { $ref: '#/components/schemas/Card' } }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+  /api/persons/{id}/cards/{cardId}:
+    parameters:
+      - $ref: '#/components/parameters/Id'
+      - name: cardId
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    delete:
+      tags: [Personas]
+      summary: Revocar tarjeta (ADMIN, OPERATOR)
+      responses:
+        '200':
+          description: Tarjeta revocada
+          content:
+            application/json:
+              schema:
+                type: object
+                properties: { ok: { const: true } }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /api/devices:
+    get:
+      tags: [Dispositivos]
+      summary: Listar dispositivos (autenticado)
+      parameters:
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/PageSize'
+        - $ref: '#/components/parameters/Query'
+      responses:
+        '200':
+          description: Lista paginada
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  devices:
+                    type: array
+                    items: { $ref: '#/components/schemas/Device' }
+                  meta: { $ref: '#/components/schemas/Meta' }
+                required: [devices, meta]
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+    post:
+      tags: [Dispositivos]
+      summary: Alta de dispositivo (ADMIN); la contraseña se cifra con clave derivada v2
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, ip, username, password]
+              properties:
+                name: { type: string, minLength: 1 }
+                location: { type: [string, 'null'] }
+                ip: { type: string }
+                port: { type: integer, minimum: 1, maximum: 65535 }
+                protocol: { type: string, enum: [HTTP, HTTPS] }
+                username: { type: string, minLength: 1 }
+                password: { type: string, minLength: 1, writeOnly: true }
+                enabled: { type: boolean }
+      responses:
+        '201':
+          description: Dispositivo creado
+          content:
+            application/json:
+              schema:
+                type: object
+                properties: { device: { $ref: '#/components/schemas/Device' } }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+  /api/devices/{id}:
+    parameters:
+      - $ref: '#/components/parameters/Id'
+    get:
+      tags: [Dispositivos]
+      summary: Obtener dispositivo
+      responses:
+        '200':
+          description: Dispositivo
+          content:
+            application/json:
+              schema:
+                type: object
+                properties: { device: { $ref: '#/components/schemas/Device' } }
+        '404': { $ref: '#/components/responses/NotFound' }
+    patch:
+      tags: [Dispositivos]
+      summary: Actualizar dispositivo (ADMIN)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                name: { type: string, minLength: 1 }
+                location: { type: [string, 'null'] }
+                ip: { type: string }
+                port: { type: integer, minimum: 1, maximum: 65535 }
+                protocol: { type: string, enum: [HTTP, HTTPS] }
+                username: { type: string, minLength: 1 }
+                password: { type: string, minLength: 1, writeOnly: true }
+                enabled: { type: boolean }
+      responses:
+        '200':
+          description: Dispositivo actualizado
+          content:
+            application/json:
+              schema:
+                type: object
+                properties: { device: { $ref: '#/components/schemas/Device' } }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    delete:
+      tags: [Dispositivos]
+      summary: Eliminar dispositivo (ADMIN)
+      responses:
+        '200':
+          description: Dispositivo eliminado
+          content:
+            application/json:
+              schema:
+                type: object
+                properties: { ok: { const: true } }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /api/devices/{id}/test-connection:
+    parameters:
+      - $ref: '#/components/parameters/Id'
+    post:
+      tags: [Dispositivos]
+      summary: Probar conectividad de lectura (ADMIN, OPERATOR); nunca escribe en el terminal
+      responses:
+        '200':
+          description: Resultado por dispositivo
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - type: object
+                    properties:
+                      ok: { const: true }
+                      model: { type: string }
+                      deviceName: { type: string }
+                  - type: object
+                    properties:
+                      ok: { const: false }
+                      error: { type: string }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /api/schedules:
+    get:
+      tags: [Horarios]
+      summary: Listar horarios
+      responses:
+        '200':
+          description: Horarios
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  schedules:
+                    type: array
+                    items: { $ref: '#/components/schemas/Schedule' }
+    post:
+      tags: [Horarios]
+      summary: Crear horario (ADMIN, OPERATOR)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, windows]
+              properties:
+                name: { type: string, minLength: 1, maxLength: 200 }
+                description: { type: [string, 'null'] }
+                windows:
+                  type: array
+                  minItems: 1
+                  items: { $ref: '#/components/schemas/Window' }
+      responses:
+        '201':
+          description: Horario creado
+          content:
+            application/json:
+              schema:
+                type: object
+                properties: { schedule: { $ref: '#/components/schemas/Schedule' } }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '409': { $ref: '#/components/responses/Conflict' }
+  /api/schedules/{id}:
+    parameters:
+      - $ref: '#/components/parameters/Id'
+    get:
+      tags: [Horarios]
+      summary: Obtener horario
+      responses:
+        '200':
+          description: Horario
+          content:
+            application/json:
+              schema:
+                type: object
+                properties: { schedule: { $ref: '#/components/schemas/Schedule' } }
+        '404': { $ref: '#/components/responses/NotFound' }
+    put:
+      tags: [Horarios]
+      summary: Actualizar horario (ADMIN, OPERATOR)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                name: { type: string, minLength: 1, maxLength: 200 }
+                description: { type: [string, 'null'] }
+                windows:
+                  type: array
+                  minItems: 1
+                  items: { $ref: '#/components/schemas/Window' }
+      responses:
+        '200':
+          description: Horario actualizado
+          content:
+            application/json:
+              schema:
+                type: object
+                properties: { schedule: { $ref: '#/components/schemas/Schedule' } }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    delete:
+      tags: [Horarios]
+      summary: Eliminar horario (ADMIN, OPERATOR)
+      responses:
+        '200':
+          description: Horario eliminado
+          content:
+            application/json:
+              schema:
+                type: object
+                properties: { ok: { const: true } }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /api/persons/{id}/access-rules:
+    parameters:
+      - $ref: '#/components/parameters/Id'
+    get:
+      tags: [Reglas de acceso]
+      summary: Listar reglas de una persona
+      responses:
+        '200':
+          description: Reglas
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  rules:
+                    type: array
+                    items: { $ref: '#/components/schemas/AccessRule' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    post:
+      tags: [Reglas de acceso]
+      summary: Crear o actualizar regla (ADMIN, OPERATOR)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [deviceId, scheduleId]
+              properties:
+                deviceId: { type: string, format: uuid }
+                scheduleId: { type: string, format: uuid }
+                enabled: { type: boolean }
+      responses:
+        '200':
+          description: Regla guardada
+          content:
+            application/json:
+              schema:
+                type: object
+                properties: { rule: { $ref: '#/components/schemas/AccessRule' } }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+  /api/persons/{id}/access-rules/{ruleId}:
+    parameters:
+      - $ref: '#/components/parameters/Id'
+      - name: ruleId
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    delete:
+      tags: [Reglas de acceso]
+      summary: Revocar regla (ADMIN, OPERATOR)
+      responses:
+        '200':
+          description: Regla revocada
+          content:
+            application/json:
+              schema:
+                type: object
+                properties: { rule: { $ref: '#/components/schemas/AccessRule' } }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /api/sync/pending:
+    get:
+      tags: [Sincronización]
+      summary: Cambios pendientes de sincronización física
+      responses:
+        '200':
+          description: Pendientes
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  syncs:
+                    type: array
+                    items: { $ref: '#/components/schemas/Sync' }
+  /api/persons/{id}/sync:
+    parameters:
+      - $ref: '#/components/parameters/Id'
+    post:
+      tags: [Sincronización]
+      summary: Solicitar sync de persona (ADMIN, OPERATOR); resultado fail-closed `PENDING`/`ERROR`
+      responses:
+        '200':
+          description: Resultados por dispositivo
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  results:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        deviceId: { type: string, format: uuid }
+                        status: { $ref: '#/components/schemas/SyncStatus' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /api/devices/{id}/sync:
+    parameters:
+      - $ref: '#/components/parameters/Id'
+    post:
+      tags: [Sincronización]
+      summary: Solicitar sync de dispositivo (ADMIN, OPERATOR); resultado fail-closed
+      responses:
+        '200':
+          description: Resultados por persona
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  results:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        personId: { type: string, format: uuid }
+                        status: { $ref: '#/components/schemas/SyncStatus' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /api/events:
+    get:
+      tags: [Eventos]
+      summary: Listar eventos paginados (VIEWER, OPERATOR, ADMIN)
+      parameters:
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/PageSize'
+        - $ref: '#/components/parameters/Query'
+        - { name: from, in: query, schema: { type: string, format: date-time } }
+        - { name: to, in: query, schema: { type: string, format: date-time } }
+        - { name: deviceId, in: query, schema: { type: string, format: uuid } }
+        - { name: personId, in: query, schema: { type: string, format: uuid } }
+        - { name: result, in: query, schema: { $ref: '#/components/schemas/AccessEventResult' } }
+      responses:
+        '200':
+          description: Eventos paginados
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  events:
+                    type: array
+                    items: { $ref: '#/components/schemas/AccessEvent' }
+                  total: { type: integer }
+                  page: { type: integer }
+                  pageSize: { type: integer }
+                required: [events, total, page, pageSize]
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+  /api/events/summary:
+    get:
+      tags: [Eventos]
+      summary: Total de eventos
+      responses:
+        '200':
+          description: Conteo
+          content:
+            application/json:
+              schema:
+                type: object
+                properties: { total: { type: integer } }
+        '403': { $ref: '#/components/responses/Forbidden' }
+  /api/events/quarantine:
+    get:
+      tags: [Cuarentena]
+      summary: Listar registros en cuarentena (ADMIN)
+      parameters:
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/PageSize'
+        - $ref: '#/components/parameters/Query'
+        - { name: deviceId, in: query, schema: { type: string, format: uuid } }
+      responses:
+        '200':
+          description: Cuarentena paginada con `rawPayload` solo para ADMIN
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: '#/components/schemas/QuarantineItem' }
+                  meta: { $ref: '#/components/schemas/Meta' }
+                required: [items, meta]
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+  /api/events/quarantine/{id}:
+    parameters:
+      - $ref: '#/components/parameters/Id'
+    delete:
+      tags: [Cuarentena]
+      summary: Descartar registro de cuarentena (ADMIN)
+      responses:
+        '200':
+          description: Registro eliminado
+          content:
+            application/json:
+              schema:
+                type: object
+                properties: { ok: { const: true } }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /api/audit:
+    get:
+      tags: [Auditoría]
+      summary: Consultar auditoría sanitizada (ADMIN)
+      parameters:
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/PageSize'
+        - $ref: '#/components/parameters/Query'
+        - { name: entity, in: query, schema: { type: string, maxLength: 100 } }
+        - { name: entityId, in: query, schema: { type: string, maxLength: 200 } }
+        - { name: actorUserId, in: query, schema: { type: string, format: uuid } }
+        - { name: from, in: query, schema: { type: string, format: date-time } }
+        - { name: to, in: query, schema: { type: string, format: date-time } }
+      responses:
+        '200':
+          description: Entradas paginadas
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: '#/components/schemas/AuditItem' }
+                  meta: { $ref: '#/components/schemas/Meta' }
+                required: [items, meta]
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
+  /api/notifications:
+    get:
+      tags: [Notificaciones]
+      summary: Notificaciones in-app del usuario autenticado
+      parameters:
+        - $ref: '#/components/parameters/Page'
+        - name: pageSize
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 100, default: 20 }
+      responses:
+        '200':
+          description: Notificaciones paginadas y conteo de no leídas
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: '#/components/schemas/Notification' }
+                  meta: { $ref: '#/components/schemas/Meta' }
+                  unreadCount: { type: integer }
+                required: [items, meta, unreadCount]
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/notifications/read-all:
+    post:
+      tags: [Notificaciones]
+      summary: Marcar todas las notificaciones propias como leídas
+      responses:
+        '200':
+          description: Notificaciones actualizadas
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok: { const: true }
+                  updated: { type: integer }
+  /api/notifications/{id}/read:
+    parameters:
+      - $ref: '#/components/parameters/Id'
+    post:
+      tags: [Notificaciones]
+      summary: Marcar una notificación propia como leída
+      responses:
+        '200':
+          description: Notificación actualizada
+          content:
+            application/json:
+              schema:
+                type: object
+                properties: { ok: { const: true } }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '404': { $ref: '#/components/responses/NotFound' }

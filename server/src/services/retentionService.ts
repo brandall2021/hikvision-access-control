@@ -4,10 +4,13 @@ import { prisma } from "../db.js";
 const DAY_MS = 24 * 60 * 60 * 1000;
 const BATCH_SIZE = 500;
 
-async function cleanupModel(model: {
-  findMany: (args: any) => Promise<Array<{ id: string }>>;
-  deleteMany: (args: any) => Promise<{ count: number }>;
-}, cutoff: Date) {
+async function cleanupModel(
+  model: {
+    findMany: (args: any) => Promise<Array<{ id: string }>>;
+    deleteMany: (args: any) => Promise<{ count: number }>;
+  },
+  cutoff: Date,
+) {
   let deleted = 0;
   while (true) {
     const rows = await model.findMany({

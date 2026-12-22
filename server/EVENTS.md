@@ -5,7 +5,15 @@ format, and event fields are **provisional and unverified on the target
 terminal/firmware**. All events are classified UNKNOWN until a device/firmware
 mapping is verified; vendor major/minor codes and raw payload are preserved.
 The migration also resets prior unverified classifications to UNKNOWN.
-No notifications are sent and no access-control settings are changed.
+In-app notifications are generated for sync errors and for quarantined events
+(grouped by device and UTC hour), with no external notifications. No
+access-control settings are changed.
+
+`EVENT_CLASSIFICATION_MAP` optionally maps device-specific vendor major/minor
+codes to `GRANTED`, `DENIED` or `ALARM`; when unset, all events remain `UNKNOWN`.
+`DEVICE_EVENT_TIMEZONE_OFFSET_MINUTES` (default 0) is applied when converting
+device timestamps to `Date`. Both settings remain unverified without target
+hardware evidence.
 
 Polling starts at the current time for each new device. Before the first fetch,
 the initial anchor, fixed end time, search ID and offset are stored in PostgreSQL

@@ -5,12 +5,16 @@ const state = vi.hoisted(() => {
   const stop = vi.fn(async () => {});
   const startEventPolling = vi.fn(() => stop);
   const app = {
-    listen: vi.fn(async () => { listening = true; }),
+    listen: vi.fn(async () => {
+      listening = true;
+    }),
     addHook: vi.fn((_name: string, hook: () => Promise<void>) => {
       if (listening) throw new Error("Hook registered after listen");
       closeHook.mockImplementation(hook);
     }),
-    close: vi.fn(async () => { await closeHook(); }),
+    close: vi.fn(async () => {
+      await closeHook();
+    }),
   };
   return { app, closeHook, stop, startEventPolling, disconnect: vi.fn(async () => {}) };
 });
@@ -23,7 +27,9 @@ it("registers the shutdown hook before listening and stops polling on close", as
   const { startServer } = await import("../server.js");
   await startServer();
   expect(state.startEventPolling).toHaveBeenCalledOnce();
-  expect(state.startEventPolling.mock.invocationCallOrder[0]).toBeGreaterThan(state.app.listen.mock.invocationCallOrder[0]);
+  expect(state.startEventPolling.mock.invocationCallOrder[0]).toBeGreaterThan(
+    state.app.listen.mock.invocationCallOrder[0],
+  );
   await state.app.close();
   expect(state.stop).toHaveBeenCalledOnce();
   expect(state.disconnect).toHaveBeenCalledOnce();

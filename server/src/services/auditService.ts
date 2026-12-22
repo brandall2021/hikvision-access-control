@@ -1,14 +1,23 @@
 import { Prisma } from "@prisma/client";
 import { prisma } from "../db.js";
 
-const SENSITIVE_KEYS = new Set(["password", "passwordhash", "passwordencrypted", "token", "secret", "app_secret", "jwt_secret"]);
+const SENSITIVE_KEYS = new Set([
+  "password",
+  "passwordhash",
+  "passwordencrypted",
+  "token",
+  "secret",
+  "app_secret",
+  "jwt_secret",
+]);
 
 function sanitizeValue(value: unknown, seen: WeakSet<object>): unknown {
   if (typeof value === "string") return value.length > 1000 ? value.slice(0, 1000) : value;
   if (value === null || typeof value === "number" || typeof value === "boolean") return value;
   if (typeof value === "bigint") return value.toString();
   if (value instanceof Date) return value.toISOString();
-  if (typeof value === "function" || typeof value === "symbol" || typeof value === "undefined") return undefined;
+  if (typeof value === "function" || typeof value === "symbol" || typeof value === "undefined")
+    return undefined;
   if (Array.isArray(value)) {
     if (seen.has(value)) return "[redacted]";
     seen.add(value);

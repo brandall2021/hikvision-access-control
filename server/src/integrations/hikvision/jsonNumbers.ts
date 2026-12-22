@@ -28,7 +28,10 @@ export function parseDeviceJson(source: string): unknown {
     if (source[pos] === '"') {
       pos++;
       while (pos < source.length) {
-        if (source[pos] === "\\") { pos += 2; continue; }
+        if (source[pos] === "\\") {
+          pos += 2;
+          continue;
+        }
         if (source[pos++] === '"') break;
       }
       continue;
@@ -85,6 +88,7 @@ export function parseDeviceJson(source: string): unknown {
   }
   // Duplicate JSON keys may have hidden an earlier marker during parsing.
   // Never accept that page as complete if any overflow source was lost.
-  if (converted !== overflows.length) throw new SyntaxError("Overflow number hidden by duplicate JSON key");
+  if (converted !== overflows.length)
+    throw new SyntaxError("Overflow number hidden by duplicate JSON key");
   return result;
 }

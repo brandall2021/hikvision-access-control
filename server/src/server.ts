@@ -7,8 +7,13 @@ import { prisma } from "./db.js";
 export async function startServer() {
   await seedAdminIfNone();
   const app = await buildApp();
+  // Assigned once after listen(), but referenced earlier by the onClose hook.
+  // eslint-disable-next-line prefer-const
   let stopPolling: (() => Promise<void>) | undefined;
-  app.addHook("onClose", async () => { await stopPolling?.(); await prisma.$disconnect(); });
+  app.addHook("onClose", async () => {
+    await stopPolling?.();
+    await prisma.$disconnect();
+  });
   await app.listen({ port: env.PORT, host: "0.0.0.0" });
   stopPolling = startEventPolling();
   return app;

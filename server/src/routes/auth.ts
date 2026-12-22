@@ -26,7 +26,12 @@ export async function authRoutes(app: FastifyInstance) {
     }
     const authenticated = await authenticate(parsed.data.username, parsed.data.password);
     if (!authenticated) {
-      await recordAudit({ actorId: null, action: "auth.login.failed", entity: "User", detail: { username: parsed.data.username } });
+      await recordAudit({
+        actorId: null,
+        action: "auth.login.failed",
+        entity: "User",
+        detail: { username: parsed.data.username },
+      });
       return reply.code(401).send({ error: "Invalid credentials" });
     }
     const { tokenVersion, ...user } = authenticated;
@@ -44,28 +49,37 @@ export async function authRoutes(app: FastifyInstance) {
       ...sessionCookieOptions,
       maxAge: sessionTtlSeconds,
     });
-    await recordAudit({ actorId: user.id, action: "auth.login", entity: "User", entityId: user.id, detail: { username: user.username } });
+    await recordAudit({
+      actorId: user.id,
+      action: "auth.login",
+      entity: "User",
+      entityId: user.id,
+      detail: { username: user.username },
+    });
     return reply.send({ user });
   });
 
-  app.post(
-    "/api/auth/logout",
-    async (request, reply) => {
-      let actorId: string | null = null;
-      try {
-        await request.jwtVerify();
-        const user = await findAuthUserById(request.user.id);
-        if (user && user.active && (request.user.ver ?? 0) === (user.tokenVersion ?? 0)) {
-          actorId = user.id;
-        }
-      } catch {
-        // Logout is idempotent: even an expired or missing session should clear the cookie.
+  app.post("/api/auth/logout", async (request, reply) => {
+    let actorId: string | null = null;
+    try {
+      await request.jwtVerify();
+      const user = await findAuthUserById(request.user.id);
+      if (user && user.active && (request.user.ver ?? 0) === (user.tokenVersion ?? 0)) {
+        actorId = user.id;
       }
-      reply.clearCookie("session", sessionCookieOptions);
-      await recordAudit({ actorId, action: "auth.logout", entity: "User", entityId: actorId, detail: {} });
-      return reply.send({ ok: true });
-    },
-  );
+    } catch {
+      // Logout is idempotent: even an expired or missing session should clear the cookie.
+    }
+    reply.clearCookie("session", sessionCookieOptions);
+    await recordAudit({
+      actorId,
+      action: "auth.logout",
+      entity: "User",
+      entityId: actorId,
+      detail: {},
+    });
+    return reply.send({ ok: true });
+  });
 
   app.get("/api/auth/me", { preHandler: app.requireAuth }, async (request) => {
     return { user: request.currentUser };

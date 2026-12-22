@@ -49,7 +49,9 @@ export async function findSafeById(id: string): Promise<SafeUser | null> {
 
 export type UserQuery = { q?: string; page: number; pageSize: number };
 
-export async function listUsers(query: UserQuery): Promise<{ users: SafeUser[]; meta: { page: number; pageSize: number; total: number } }> {
+export async function listUsers(
+  query: UserQuery,
+): Promise<{ users: SafeUser[]; meta: { page: number; pageSize: number; total: number } }> {
   const where = query.q
     ? {
         OR: [
@@ -59,10 +61,18 @@ export async function listUsers(query: UserQuery): Promise<{ users: SafeUser[]; 
       }
     : undefined;
   const [users, total] = await Promise.all([
-    prisma.user.findMany({ where, orderBy: { createdAt: "asc" }, skip: (query.page - 1) * query.pageSize, take: query.pageSize }),
+    prisma.user.findMany({
+      where,
+      orderBy: { createdAt: "asc" },
+      skip: (query.page - 1) * query.pageSize,
+      take: query.pageSize,
+    }),
     prisma.user.count({ where }),
   ]);
-  return { users: users.map(toSafeUser), meta: { page: query.page, pageSize: query.pageSize, total } };
+  return {
+    users: users.map(toSafeUser),
+    meta: { page: query.page, pageSize: query.pageSize, total },
+  };
 }
 
 export async function createUser(input: {
@@ -104,11 +114,7 @@ export async function updateUser(
     data.passwordHash = await hashPassword(input.password);
   }
   // Invalidación atómica: el cambio y el bump ocurren en la misma escritura.
-  if (
-    input.password !== undefined ||
-    input.role !== undefined ||
-    input.active !== undefined
-  ) {
+  if (input.password !== undefined || input.role !== undefined || input.active !== undefined) {
     data.tokenVersion = { increment: 1 };
   }
   const user = await prisma.user.update({ where: { id }, data });
@@ -144,7 +150,9 @@ export async function seedAdminIfNone(): Promise<void> {
       throw new Error("ADMIN_INITIAL_PASSWORD is required when no administrator exists");
     }
     password = "admin123";
-    console.warn("[auth] Seeded development-only default admin (admin/admin123). Set ADMIN_INITIAL_PASSWORD to override.");
+    console.warn(
+      "[auth] Seeded development-only default admin (admin/admin123). Set ADMIN_INITIAL_PASSWORD to override.",
+    );
   }
   await createUser({
     name: "Administrator",

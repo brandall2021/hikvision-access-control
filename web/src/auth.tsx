@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useRef, useState } from "react";
+import { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Navigate, Outlet } from "react-router-dom";
 import { api, ApiError, onUnauthorized, sessionChanged, type User } from "./api";
@@ -8,10 +8,18 @@ const intentKey = "hikvision.logout-attempt";
 const outcomeKey = "hikvision.logout-outcome";
 const authLock = "hikvision.auth-session";
 const localEvent = "hikvision:logout-state";
-const locksMessage = "Este navegador no permite bloqueos entre pestañas. Use un navegador compatible con Web Locks y HTTPS.";
-const storageMessage = "No se puede usar el almacenamiento del navegador. La sesión anterior puede seguir activa. Habilítelo para gestionar la sesión de forma segura.";
+const locksMessage =
+  "Este navegador no permite bloqueos entre pestañas. Use un navegador compatible con Web Locks y HTTPS.";
+const storageMessage =
+  "No se puede usar el almacenamiento del navegador. La sesión anterior puede seguir activa. Habilítelo para gestionar la sesión de forma segura.";
 
-type Auth = { user: User | null; logoutWarning: boolean; authUnavailable: string; login: (username: string, password: string) => Promise<void>; logout: () => Promise<void> };
+type Auth = {
+  user: User | null;
+  logoutWarning: boolean;
+  authUnavailable: string;
+  login: (username: string, password: string) => Promise<void>;
+  logout: () => Promise<void>;
+};
 export class LogoutNotConfirmedError extends Error {}
 export class AuthUnavailableError extends Error {}
 const AuthContext = createContext<Auth | null>(null);
@@ -39,7 +47,8 @@ function startLogout(id: string) {
   // Another tab can publish a newer intent between these two writes.
   const latest = window.localStorage.getItem(intentKey);
   if (latest && latest !== id && window.localStorage.getItem(markerKey) === id) {
-    if (window.localStorage.getItem(outcomeKey) === `ok:${latest}`) window.localStorage.removeItem(markerKey);
+    if (window.localStorage.getItem(outcomeKey) === `ok:${latest}`)
+      window.localStorage.removeItem(markerKey);
     else window.localStorage.setItem(markerKey, latest);
   }
   publish();
@@ -76,7 +85,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const client = useQueryClient();
   const logoutPending = useRef<Promise<boolean> | null>(null);
   let rendered: ReturnType<typeof logoutState> | undefined;
-  try { rendered = logoutState(); } catch { /* fail closed below */ }
+  try {
+    rendered = logoutState();
+  } catch {
+    /* fail closed below */
+  }
   const markerPresent = !!rendered?.pending;
   const seen = useRef(rendered?.id);
   const loggedIn = useRef(false);
@@ -85,11 +98,21 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [storageError, setStorageError] = useState(!rendered);
   const [storageChecked, setStorageChecked] = useState(false);
   useEffect(() => {
-    try { checkStorage(); } catch { setStorageError(true); }
+    try {
+      checkStorage();
+    } catch {
+      setStorageError(true);
+    }
     setStorageChecked(true);
   }, []);
   const [lockError, setLockError] = useState(false);
-  const authUnavailable = storageError || !rendered ? storageMessage : lockError || !navigator.locks?.request ? locksMessage : "";
+  const storageUnavailable = storageError || !rendered;
+  const locksUnavailable = lockError || !navigator.locks?.request;
+  const authUnavailable = storageUnavailable
+    ? storageMessage
+    : locksUnavailable
+      ? locksMessage
+      : "";
   const query = useQuery({
     queryKey: ["me"],
     queryFn: async () => {
@@ -100,102 +123,166 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       return after.pending || before.id !== after.id ? { user: null } : result;
     },
     retry: false,
-    enabled: storageChecked && !blocked && !markerPresent && !authUnavailable,
+    enabled: storageChecked && !blocked && !markerPresent && !storageUnavailable,
   });
 
-  function clearSession() {
+  const clearSession = useCallback(() => {
     setBlocked(true);
     void client.cancelQueries();
-    client.removeQueries({ predicate: item => item.queryKey[0] !== "me" });
+    client.removeQueries({ predicate: (item) => item.queryKey[0] !== "me" });
     client.setQueryData(["me"], { user: null });
-  }
-  useEffect(() => onUnauthorized(clearSession), [client]);
+  }, [client]);
+  useEffect(() => onUnauthorized(clearSession), [clearSession]);
   useEffect(() => {
     function changed(legacyStart = false) {
       try {
         const current = logoutState();
         // A completed logout can arrive after its marker was removed. Only
         // invalidate sessions older than that intent, never a subsequent login.
-        if (current.pending || current.id !== seen.current || (legacyStart && !current.id && !loggedIn.current)) {
+        if (
+          current.pending ||
+          current.id !== seen.current ||
+          (legacyStart && !current.id && !loggedIn.current)
+        ) {
           seen.current = current.id;
           sessionChanged();
           clearSession();
         }
-        refresh(n => n + 1);
+        refresh((n) => n + 1);
       } catch {
         clearSession();
         setStorageError(true);
       }
     }
     function onStorage(event: StorageEvent) {
-      if (event.key === markerKey || event.key === intentKey || event.key === outcomeKey || event.key === null)
+      if (
+        event.key === markerKey ||
+        event.key === intentKey ||
+        event.key === outcomeKey ||
+        event.key === null
+      )
         changed(event.key === markerKey && event.newValue !== null);
     }
-    function onLocal() { changed(); }
+    function onLocal() {
+      changed();
+    }
     window.addEventListener("storage", onStorage);
     window.addEventListener(localEvent, onLocal);
-    return () => { window.removeEventListener("storage", onStorage); window.removeEventListener(localEvent, onLocal); };
-  }, [client]);
+    return () => {
+      window.removeEventListener("storage", onStorage);
+      window.removeEventListener(localEvent, onLocal);
+    };
+  }, [client, clearSession]);
 
-  if (!storageChecked || (!blocked && !markerPresent && !authUnavailable && query.isLoading)) return <p className="state">Cargando sesión…</p>;
-  if (!blocked && !markerPresent && !authUnavailable && query.error && !(query.error instanceof ApiError && query.error.status === 401)) return <p role="alert" className="state">No se pudo cargar la sesión. Compruebe la conexión y vuelva a intentar. <button onClick={() => query.refetch()}>Reintentar</button></p>;
-  const user = blocked || markerPresent || authUnavailable || (query.error instanceof ApiError && query.error.status === 401) ? null : query.data?.user ?? null;
+  if (!storageChecked || (!blocked && !markerPresent && !storageUnavailable && query.isLoading))
+    return <p className="state">Cargando sesión…</p>;
+  if (
+    !blocked &&
+    !markerPresent &&
+    !storageUnavailable &&
+    query.error &&
+    !(query.error instanceof ApiError && query.error.status === 401)
+  )
+    return (
+      <p role="alert" className="state">
+        No se pudo cargar la sesión. Compruebe la conexión y vuelva a intentar.{" "}
+        <button onClick={() => query.refetch()}>Reintentar</button>
+      </p>
+    );
+  const user =
+    blocked ||
+    markerPresent ||
+    storageUnavailable ||
+    (query.error instanceof ApiError && query.error.status === 401)
+      ? null
+      : (query.data?.user ?? null);
 
   async function login(username: string, password: string) {
     if (authUnavailable) throw new AuthUnavailableError(authUnavailable);
-    if (logoutPending.current && !await logoutPending.current) throw new LogoutNotConfirmedError();
-    try { await locked(async () => {
-      let markerBefore: string | null;
-      try {
-        const current = logoutState();
-        markerBefore = current.pending;
-        if (markerBefore && (!current.failed || !rendered?.failed || rendered.pending !== markerBefore)) {
-          // A still-pending intent under the lock may belong to a closed tab.
-          // Require a fresh submission after showing this unconfirmed outcome.
-          if (!current.failed) window.localStorage.setItem(outcomeKey, `failed:${markerBefore}`);
-          publish();
-          throw new LogoutNotConfirmedError();
-        }
-        checkStorage();
-      } catch (error) {
-        if (error instanceof LogoutNotConfirmedError) throw error;
-        clearSession(); setStorageError(true); throw new AuthUnavailableError(storageMessage);
-      }
-      const result = await api.login(username, password);
-      try {
-        // A newer logout can start while this request holds the lock.
-        const confirmed = confirm(markerBefore);
-        if (!confirmed) {
+    if (logoutPending.current && !(await logoutPending.current))
+      throw new LogoutNotConfirmedError();
+    try {
+      await locked(async () => {
+        let markerBefore: string | null;
+        try {
+          const current = logoutState();
+          markerBefore = current.pending;
+          if (
+            markerBefore &&
+            (!current.failed || !rendered?.failed || rendered.pending !== markerBefore)
+          ) {
+            // A still-pending intent under the lock may belong to a closed tab.
+            // Require a fresh submission after showing this unconfirmed outcome.
+            if (!current.failed) window.localStorage.setItem(outcomeKey, `failed:${markerBefore}`);
+            publish();
+            throw new LogoutNotConfirmedError();
+          }
+          checkStorage();
+        } catch (error) {
+          if (error instanceof LogoutNotConfirmedError) throw error;
           clearSession();
-          throw new LogoutNotConfirmedError();
+          setStorageError(true);
+          throw new AuthUnavailableError(storageMessage);
         }
-        seen.current = confirmed.id;
-        loggedIn.current = true;
+        const result = await api.login(username, password);
+        try {
+          // A newer logout can start while this request holds the lock.
+          const confirmed = confirm(markerBefore);
+          if (!confirmed) {
+            clearSession();
+            throw new LogoutNotConfirmedError();
+          }
+          seen.current = confirmed.id;
+          loggedIn.current = true;
+        } catch (error) {
+          if (error instanceof LogoutNotConfirmedError) throw error;
+          clearSession();
+          setStorageError(true);
+          throw new AuthUnavailableError(storageMessage);
+        }
+        sessionChanged();
+        client.setQueryData(["me"], result);
+        setBlocked(false);
+      });
+    } catch (error) {
+      if (error instanceof AuthUnavailableError && error.message === locksMessage) {
+        clearSession();
+        setLockError(true);
       }
-      catch (error) {
-        if (error instanceof LogoutNotConfirmedError) throw error;
-        clearSession(); setStorageError(true); throw new AuthUnavailableError(storageMessage);
-      }
-      sessionChanged();
-      client.setQueryData(["me"], result);
-      setBlocked(false);
-    }); } catch (error) {
-      if (error instanceof AuthUnavailableError && error.message === locksMessage) { clearSession(); setLockError(true); }
       throw error;
     }
   }
   async function logout() {
-    if (logoutPending.current) { await logoutPending.current; return; }
+    if (logoutPending.current) {
+      await logoutPending.current;
+      return;
+    }
     sessionChanged();
     clearSession();
     const logoutMarker = crypto.randomUUID();
-    try { startLogout(logoutMarker); } catch { setStorageError(true); return; }
-    if (authUnavailable) return;
+    try {
+      startLogout(logoutMarker);
+    } catch {
+      setStorageError(true);
+      return;
+    }
+    if (locksUnavailable) {
+      // Sin Web Locks no se puede serializar el cierre entre pestañas: se limpia
+      // la sesión local y se deja constancia del cierre no confirmado en el servidor.
+      try {
+        window.localStorage.setItem(outcomeKey, `failed:${logoutMarker}`);
+      } catch {
+        setStorageError(true);
+      }
+      publish();
+      return;
+    }
     const pending = locked(async () => {
       try {
         if (logoutState().pending !== logoutMarker) return false;
-        try { await api.logout(); }
-        catch {
+        try {
+          await api.logout();
+        } catch {
           if (logoutState().pending === logoutMarker) {
             window.localStorage.setItem(outcomeKey, `failed:${logoutMarker}`);
             publish();
@@ -203,18 +290,37 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           return false;
         }
         return confirm(logoutMarker) !== null;
-      } catch { setStorageError(true); return false; }
-    }).catch((error) => {
-      if (error instanceof AuthUnavailableError) setLockError(true);
-      return false;
-    }).finally(() => {
-      if (logoutPending.current === pending) logoutPending.current = null;
-    });
+      } catch {
+        setStorageError(true);
+        return false;
+      }
+    })
+      .catch((error) => {
+        if (error instanceof AuthUnavailableError) setLockError(true);
+        return false;
+      })
+      .finally(() => {
+        if (logoutPending.current === pending) logoutPending.current = null;
+      });
     logoutPending.current = pending;
     await pending;
   }
-  return <AuthContext.Provider value={{ user, logoutWarning: markerPresent, authUnavailable, login, logout }}>{children}</AuthContext.Provider>;
+  return (
+    <AuthContext.Provider
+      value={{ user, logoutWarning: markerPresent, authUnavailable, login, logout }}
+    >
+      {children}
+    </AuthContext.Provider>
+  );
 }
-export function useAuth() { const auth = useContext(AuthContext); if (!auth) throw new Error("Missing AuthProvider"); return auth; }
-export function RequireAuth() { return useAuth().user ? <Outlet /> : <Navigate to="/login" replace />; }
-export function RequireRole({ role }: { role: User["role"] }) { return useAuth().user?.role === role ? <Outlet /> : <Navigate to="/" replace />; }
+export function useAuth() {
+  const auth = useContext(AuthContext);
+  if (!auth) throw new Error("Missing AuthProvider");
+  return auth;
+}
+export function RequireAuth() {
+  return useAuth().user ? <Outlet /> : <Navigate to="/login" replace />;
+}
+export function RequireRole({ role }: { role: User["role"] }) {
+  return useAuth().user?.role === role ? <Outlet /> : <Navigate to="/" replace />;
+}

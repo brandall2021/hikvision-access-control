@@ -4,3 +4,6 @@ dist/
 server/.env
 web/dist/
 *.tsbuildinfo
+web/test-results/
+web/playwright-report/
+playwright/.cache/

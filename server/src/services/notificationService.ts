@@ -25,8 +25,17 @@ const notificationSelect = {
   createdAt: true,
 } as const;
 
-function notificationDedupeKey(userId: string, type: string, title: string, body: string, entityType?: string | null, entityId?: string | null) {
-  return createHash("sha256").update([userId, type, title, body, entityType ?? "", entityId ?? ""].join("\u001f")).digest("hex");
+function notificationDedupeKey(
+  userId: string,
+  type: string,
+  title: string,
+  body: string,
+  entityType?: string | null,
+  entityId?: string | null,
+) {
+  return createHash("sha256")
+    .update([userId, type, title, body, entityType ?? "", entityId ?? ""].join("\u001f"))
+    .digest("hex");
 }
 
 function quarantineBucketKey(deviceId: string, timestamp: Date) {
@@ -71,7 +80,15 @@ export async function notifyUser(
   return prisma.notification.upsert({
     where: { dedupeKey },
     update: { title, body, entityType: entityType ?? null, entityId: entityId ?? null },
-    create: { userId, dedupeKey, type, title, body, entityType: entityType ?? null, entityId: entityId ?? null },
+    create: {
+      userId,
+      dedupeKey,
+      type,
+      title,
+      body,
+      entityType: entityType ?? null,
+      entityId: entityId ?? null,
+    },
     select: notificationSelect,
   });
 }
@@ -121,16 +138,23 @@ export async function notifySyncError(input: { personId: string; deviceId: strin
   if (!recipients.length) return [];
   const title = "Fallo de sincronización";
   const body = `No se pudo sincronizar ${person} con ${device}.`;
-  return Promise.allSettled(recipients.map((recipient) => notifyUser(recipient.id, "SYNC_ERROR", title, body)));
+  return Promise.allSettled(
+    recipients.map((recipient) => notifyUser(recipient.id, "SYNC_ERROR", title, body)),
+  );
 }
 
 export async function notifyQuarantineCreated(input: { deviceId: string; timestamp: Date }) {
-  const [device, recipients] = await Promise.all([deviceLabel(input.deviceId), operationalRecipients()]);
+  const [device, recipients] = await Promise.all([
+    deviceLabel(input.deviceId),
+    operationalRecipients(),
+  ]);
   if (!recipients.length) return [];
   const bucket = quarantineBucketKey(input.deviceId, input.timestamp);
   const title = "Evento en cuarentena";
   const body = `Se registraron eventos en cuarentena en ${device} durante ${input.timestamp.toISOString().slice(0, 13)} UTC.`;
   return Promise.allSettled(
-    recipients.map((recipient) => notifyUser(recipient.id, "QUARANTINE", title, body, "QuarantineBucket", bucket)),
+    recipients.map((recipient) =>
+      notifyUser(recipient.id, "QUARANTINE", title, body, "QuarantineBucket", bucket),
+    ),
   );
 }

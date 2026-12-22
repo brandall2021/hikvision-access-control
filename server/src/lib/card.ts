@@ -1,7 +1,7 @@
 export function normalizeCardNo(input: string): string {
   const normalized = input
     .trim()
-    .replace(/[\s:\-]/g, "")
+    .replace(/[\s:-]/g, "")
     .toUpperCase();
 
   if (!normalized) {

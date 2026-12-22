@@ -53,14 +53,18 @@ export async function buildApp(options: { staticRoot?: string } = {}) {
       const segments = path.split("/").filter(Boolean);
       if (
         !["GET", "HEAD"].includes(request.method) ||
-        /%2f|%5c/i.test(encodedPath) || path.includes("\\") || path.includes("//") ||
+        /%2f|%5c/i.test(encodedPath) ||
+        path.includes("\\") ||
+        path.includes("//") ||
         segments[0]?.toLowerCase() === "api" ||
         segments.some((segment) => segment.startsWith(".") || /[. ]$|:/.test(segment))
       ) {
         return reply.code(404).send({ error: "Not Found" });
       }
       const sendOptions = {
-        root, dotfiles: "ignore" as const, index: false as const,
+        root,
+        dotfiles: "ignore" as const,
+        index: false as const,
         onFile: async (file: string) => {
           const [realRoot, realFile] = await Promise.all([realpath(root), realpath(file)]);
           const fromRoot = relative(realRoot, realFile);
@@ -70,9 +74,16 @@ export async function buildApp(options: { staticRoot?: string } = {}) {
         },
       };
       try {
-        let result = await send(request.raw, path === "/" ? "/index.html" : encodedPath, sendOptions);
-        if (result.statusCode === 404 && request.method === "GET" &&
-            segments.every((segment) => !segment.includes("."))) {
+        let result = await send(
+          request.raw,
+          path === "/" ? "/index.html" : encodedPath,
+          sendOptions,
+        );
+        if (
+          result.statusCode === 404 &&
+          request.method === "GET" &&
+          segments.every((segment) => !segment.includes("."))
+        ) {
           result.stream.destroy();
           result = await send(request.raw, "/index.html", sendOptions);
         }

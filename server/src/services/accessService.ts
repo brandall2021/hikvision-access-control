@@ -4,14 +4,20 @@ import { prisma } from "../db.js";
 export const DEFAULT_SCHEDULE_NAME = "Siempre (24/7)";
 export type WindowInput = { dayOfWeek: number; startTime: string; endTime: string };
 export type ScheduleInput = { name: string; description?: string | null; windows: WindowInput[] };
-const scheduleInclude = { windows: { orderBy: [{ dayOfWeek: "asc" }, { startTime: "asc" }] } } satisfies Prisma.AccessScheduleInclude;
+const scheduleInclude = {
+  windows: { orderBy: [{ dayOfWeek: "asc" }, { startTime: "asc" }] },
+} satisfies Prisma.AccessScheduleInclude;
 const ruleInclude = {
   device: { select: { id: true, name: true, location: true } },
   schedule: { include: scheduleInclude },
 } satisfies Prisma.AccessRuleInclude;
 
 // Task 7 can extend this durable marker to enqueue actual device synchronization.
-export async function markPersonDeviceSyncPending(personId: string, deviceId: string, tx: Prisma.TransactionClient = prisma) {
+export async function markPersonDeviceSyncPending(
+  personId: string,
+  deviceId: string,
+  tx: Prisma.TransactionClient = prisma,
+) {
   await tx.personDeviceSync.upsert({
     where: { personId_deviceId: { personId, deviceId } },
     create: { personId, deviceId, status: "PENDING" },
@@ -25,7 +31,13 @@ export async function ensureDefaultSchedule() {
       where: { name: DEFAULT_SCHEDULE_NAME },
       create: {
         name: DEFAULT_SCHEDULE_NAME,
-        windows: { create: Array.from({ length: 7 }, (_, dayOfWeek) => ({ dayOfWeek, startTime: "00:00", endTime: "23:59" })) },
+        windows: {
+          create: Array.from({ length: 7 }, (_, dayOfWeek) => ({
+            dayOfWeek,
+            startTime: "00:00",
+            endTime: "23:59",
+          })),
+        },
       },
       update: {},
       include: scheduleInclude,
@@ -33,7 +45,10 @@ export async function ensureDefaultSchedule() {
   } catch (error) {
     // Nested writes cannot always use a native upsert; another request may win creation.
     if ((error as { code?: string }).code === "P2002") {
-      const existing = await prisma.accessSchedule.findUnique({ where: { name: DEFAULT_SCHEDULE_NAME }, include: scheduleInclude });
+      const existing = await prisma.accessSchedule.findUnique({
+        where: { name: DEFAULT_SCHEDULE_NAME },
+        include: scheduleInclude,
+      });
       if (existing) return existing;
     }
     throw error;
@@ -83,7 +98,12 @@ export async function listAccessRules(personId: string) {
   return prisma.accessRule.findMany({ where: { personId }, include: ruleInclude });
 }
 
-export async function upsertAccessRule(data: { personId: string; deviceId: string; scheduleId: string; enabled?: boolean }) {
+export async function upsertAccessRule(data: {
+  personId: string;
+  deviceId: string;
+  scheduleId: string;
+  enabled?: boolean;
+}) {
   return prisma.$transaction(async (tx) => {
     const [person, device, schedule] = await Promise.all([
       tx.person.findUnique({ where: { id: data.personId }, select: { id: true } }),
@@ -94,7 +114,12 @@ export async function upsertAccessRule(data: { personId: string; deviceId: strin
     const enabled = data.enabled ?? true;
     const rule = await tx.accessRule.upsert({
       where: { personId_deviceId: { personId: data.personId, deviceId: data.deviceId } },
-      create: { personId: data.personId, deviceId: data.deviceId, scheduleId: data.scheduleId, enabled },
+      create: {
+        personId: data.personId,
+        deviceId: data.deviceId,
+        scheduleId: data.scheduleId,
+        enabled,
+      },
       update: { scheduleId: data.scheduleId, enabled },
       include: ruleInclude,
     });
@@ -107,7 +132,11 @@ export async function removeAccessRule(personId: string, ruleId: string) {
   return prisma.$transaction(async (tx) => {
     const rule = await tx.accessRule.findFirst({ where: { id: ruleId, personId } });
     if (!rule) return null;
-    const updated = await tx.accessRule.update({ where: { id: ruleId, personId }, data: { enabled: false }, include: ruleInclude });
+    const updated = await tx.accessRule.update({
+      where: { id: ruleId, personId },
+      data: { enabled: false },
+      include: ruleInclude,
+    });
     await markPersonDeviceSyncPending(personId, rule.deviceId, tx);
     return updated;
   });

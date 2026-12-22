@@ -53,7 +53,20 @@ describe("production web serving", () => {
     const health = await app.inject({ method: "GET", url: "/api/health" });
     expect(health.statusCode).toBe(200);
     expect(health.json()).toEqual({ ok: true });
-    for (const url of ["/api", "/api/no-such-route", "/api/leak", "/API/leak", "/api./leak", "/api%20/leak", "/api%2fleak", "/.env", "/../server/src/env.ts", "/%2e%2e/server/src/env.ts", "/external/secret.txt", "/assets/missing.js"]) {
+    for (const url of [
+      "/api",
+      "/api/no-such-route",
+      "/api/leak",
+      "/API/leak",
+      "/api./leak",
+      "/api%20/leak",
+      "/api%2fleak",
+      "/.env",
+      "/../server/src/env.ts",
+      "/%2e%2e/server/src/env.ts",
+      "/external/secret.txt",
+      "/assets/missing.js",
+    ]) {
       const response = await app.inject({ method: "GET", url });
       expect(response.statusCode, url).toBe(404);
       expect(response.body).not.toContain("Application fixture");

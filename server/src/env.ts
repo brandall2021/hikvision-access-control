@@ -13,7 +13,10 @@ const EnvSchema = z.object({
   EVENT_RETENTION_DAYS: z.coerce.number().int().positive().default(90),
   EVENT_CLASSIFICATION_MAP: z.string().optional(),
   DEVICE_EVENT_TIMEZONE_OFFSET_MINUTES: z.coerce.number().int().min(-1440).max(1440).default(0),
-  TRUST_PROXY: z.enum(["true", "false"]).default("false").transform(v => v === "true"),
+  TRUST_PROXY: z
+    .enum(["true", "false"])
+    .default("false")
+    .transform((v) => v === "true"),
 });
 
 export type Env = z.infer<typeof EnvSchema>;

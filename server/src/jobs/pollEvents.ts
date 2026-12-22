@@ -15,7 +15,13 @@ let pollingLockHeld = false;
 
 function safeError(error: unknown) {
   if (error instanceof HikvisionError) {
-    const messages = { TIMEOUT: "Event request timed out", NETWORK: "Event request failed", HTTP: "Device returned an HTTP error", AUTH: "Device authentication failed", RESPONSE: "Invalid event response" };
+    const messages = {
+      TIMEOUT: "Event request timed out",
+      NETWORK: "Event request failed",
+      HTTP: "Device returned an HTTP error",
+      AUTH: "Device authentication failed",
+      RESPONSE: "Invalid event response",
+    };
     return messages[error.code];
   }
   return "Event polling failed";
@@ -26,7 +32,10 @@ async function pollSafely(deviceId: string) {
     await pollDeviceEvents(deviceId);
   } catch (error) {
     try {
-      await prisma.device.update({ where: { id: deviceId }, data: { lastError: safeError(error) } });
+      await prisma.device.update({
+        where: { id: deviceId },
+        data: { lastError: safeError(error) },
+      });
     } catch {
       // A deleted device or database error must not prevent other devices.
     }
@@ -51,7 +60,9 @@ export async function tryAcquirePollingLock() {
   if (pollingLockAcquiring || pollingLockHeld) return false;
   pollingLockAcquiring = true;
   try {
-    const rows = await pollingLockClient.$queryRawUnsafe<{ acquired: boolean }[]>(`SELECT pg_try_advisory_lock(${POLLING_LOCK_ID}) AS acquired`);
+    const rows = await pollingLockClient.$queryRawUnsafe<{ acquired: boolean }[]>(
+      `SELECT pg_try_advisory_lock(${POLLING_LOCK_ID}) AS acquired`,
+    );
     if (rows[0]?.acquired !== true) return false;
     pollingLockHeld = true;
     return true;
@@ -79,7 +90,11 @@ async function scheduleDevices(active: Map<string, Promise<void>>, canStart: () 
   if (!canStart()) return;
   for (const device of devices) {
     if (active.has(device.id)) continue;
-    const job = Promise.resolve().then(() => pollSafely(device.id)).finally(() => { active.delete(device.id); });
+    const job = Promise.resolve()
+      .then(() => pollSafely(device.id))
+      .finally(() => {
+        active.delete(device.id);
+      });
     active.set(device.id, job);
   }
 }
@@ -143,10 +158,14 @@ export function startEventPolling() {
         }
         if (stopped) return;
         await scheduleDevices(active, () => !stopped);
-      })().catch(() => {
-        // Avoid logging database or transport errors which may contain secrets.
-        console.error("Event polling failed");
-      }).finally(() => { scanning = undefined; });
+      })()
+        .catch(() => {
+          // Avoid logging database or transport errors which may contain secrets.
+          console.error("Event polling failed");
+        })
+        .finally(() => {
+          scanning = undefined;
+        });
     }
   }
 
@@ -162,7 +181,9 @@ export function startEventPolling() {
       await releasePollingLock();
       return;
     }
-    retentionTimer = setInterval(() => { void safeCleanup(); }, RETENTION_INTERVAL_MS);
+    retentionTimer = setInterval(() => {
+      void safeCleanup();
+    }, RETENTION_INTERVAL_MS);
     if (!(await assertPollingLockHeld())) {
       console.info("Event polling stopped: advisory lock lost");
       await stopWithoutRelease();

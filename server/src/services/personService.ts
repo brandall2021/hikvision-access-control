@@ -15,25 +15,34 @@ const relations = {
 } satisfies Prisma.PersonInclude;
 
 type PersonWithRelations = Prisma.PersonGetPayload<{ include: typeof relations }>;
-type PersonInput = Pick<Prisma.PersonCreateInput, "firstName" | "lastName" | "document" | "notes" | "active">;
+type PersonInput = Pick<
+  Prisma.PersonCreateInput,
+  "firstName" | "lastName" | "document" | "notes" | "active"
+>;
 
 function present(person: PersonWithRelations) {
   return {
     ...person,
-    accessSummary: person.accessRules.filter((rule) => person.active && rule.enabled).map((rule) => ({
-      device: rule.device,
-      schedule: rule.schedule,
-    })),
+    accessSummary: person.accessRules
+      .filter((rule) => person.active && rule.enabled)
+      .map((rule) => ({
+        device: rule.device,
+        schedule: rule.schedule,
+      })),
   };
 }
 
-export async function markPersonSyncPending(personId: string, tx: Prisma.TransactionClient = prisma): Promise<void> {
+export async function markPersonSyncPending(
+  personId: string,
+  tx: Prisma.TransactionClient = prisma,
+): Promise<void> {
   const [syncs, rules] = await Promise.all([
     tx.personDeviceSync.findMany({ where: { personId }, select: { deviceId: true } }),
     tx.accessRule.findMany({ where: { personId }, select: { deviceId: true } }),
   ]);
   const deviceIds = new Set([...syncs, ...rules].map(({ deviceId }) => deviceId));
-  for (const deviceId of [...deviceIds].sort()) await markPersonDeviceSyncPending(personId, deviceId, tx);
+  for (const deviceId of [...deviceIds].sort())
+    await markPersonDeviceSyncPending(personId, deviceId, tx);
 }
 
 export type PersonQuery = { q?: string; page: number; pageSize: number };
@@ -59,7 +68,10 @@ export async function listPersons(query: PersonQuery) {
     }),
     prisma.person.count({ where }),
   ]);
-  return { persons: rows.map(present), meta: { page: query.page, pageSize: query.pageSize, total } };
+  return {
+    persons: rows.map(present),
+    meta: { page: query.page, pageSize: query.pageSize, total },
+  };
 }
 
 export async function getPerson(id: string) {
@@ -72,9 +84,12 @@ export async function createPerson(data: PersonInput) {
   for (let attempt = 0; attempt < 3; attempt++) {
     try {
       const employeeNo = `EMP${BigInt(`0x${randomBytes(8).toString("hex")}`).toString()}`;
-      const person = await prisma.$transaction((tx) => tx.person.create({
-        data: { ...data, employeeNo }, include: relations,
-      }));
+      const person = await prisma.$transaction((tx) =>
+        tx.person.create({
+          data: { ...data, employeeNo },
+          include: relations,
+        }),
+      );
       return present(person);
     } catch (error) {
       if ((error as { code?: string }).code !== "P2002" || attempt === 2) throw error;
@@ -101,7 +116,12 @@ export async function addCard(personId: string, cardNo: string, type?: string) {
     const person = await tx.person.findUnique({ where: { id: personId } });
     if (!person) return null;
     const card = await tx.card.create({
-      data: { personId, cardNo, cardNoNormalized: normalizeCardNo(cardNo), ...(type === undefined ? {} : { type }) },
+      data: {
+        personId,
+        cardNo,
+        cardNoNormalized: normalizeCardNo(cardNo),
+        ...(type === undefined ? {} : { type }),
+      },
     });
     await markPersonSyncPending(personId, tx);
     return card;

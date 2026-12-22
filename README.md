@@ -23,7 +23,9 @@ actual reader before using them. The intended scope is card-only.
 Enabled devices are polled for events, but the ISAPI event query, response
 semantics, timezone and mapping are provisional and unverified. Event results
 remain `UNKNOWN` until device-specific evidence supports classification.
-Alert/event history is available in the app; **no notifications are sent**.
+Alert/event history is available in the app. **In-app notifications** are generated
+for sync errors and quarantined events (grouped by device and UTC hour to avoid
+flooding); no external notifications (email/SMS/push) are sent.
 
 ## Prerequisites
 
@@ -128,6 +130,62 @@ Synchronize server and terminal clocks and verify timezone settings.
 Back up PostgreSQL regularly, test restores, and separately protect and back
 up required secrets. Plan for terminal configuration backup and recovery too;
 a database backup is not a backup of the terminal's physical access state.
+
+## Environment variables
+
+In addition to `DATABASE_URL`, `APP_SECRET`, `JWT_SECRET`, `PORT`,
+`POLL_INTERVAL_MS`, `NODE_ENV` and `ADMIN_INITIAL_PASSWORD` (see
+`.env.example`):
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `DEVICE_KEY_VERSION` | `1` | Key derivation version for stored device credentials; `2` uses scrypt + AES-GCM, older ciphertexts remain decryptable. |
+| `EVENT_RETENTION_DAYS` | `90` | Daily retention cleanup for old `AccessEvent` rows. |
+| `EVENT_CLASSIFICATION_MAP` | unset | Optional JSON mapping of device-specific event codes to `GRANTED`/`DENIED`/`ALARM`; without it events stay `UNKNOWN`. Unverified without hardware. |
+| `DEVICE_EVENT_TIMEZONE_OFFSET_MINUTES` | `0` | Offset applied when converting device timestamps to `Date`. Unverified without hardware. |
+| `TRUST_PROXY` | `false` | Set `true` behind a trusted HTTPS reverse proxy so `Secure` cookies and client IP handling work correctly. |
+
+Changing a user's password, role or active flag increments `User.tokenVersion`,
+which invalidates previously issued session tokens. Session cookies carry a `ver`
+claim checked on every request; tokens without `ver` are treated as version 0
+for rolling deployments.
+
+## Audit, quarantine and notifications
+
+- **Audit log** (`GET /api/audit`, ADMIN only): sanitized JSON details (secrets
+  redacted) for user, device, person, schedule, access-rule, sync, quarantine,
+  login and auth-failure actions.
+- **Event quarantine**: malformed or unparseable device payloads are stored for
+  ADMIN inspection (`GET /api/events/quarantine`) and can be discarded
+  (`DELETE /api/events/quarantine/:id`). `rawPayload` is sensitive and only
+  returned to ADMIN.
+- **Notifications** (`GET /api/notifications`, `POST /api/notifications/:id/read`,
+  `POST /api/notifications/read-all`): personal, paginated, deduplicated in-app
+  messages for sync `ERROR` and quarantine buckets.
+- Event polling uses a PostgreSQL advisory lock so multiple server instances do
+  not poll the same devices concurrently; old events are cleaned up daily.
+- The HTTP contract is documented manually in `api/openapi.yaml`.
+
+## Quality checks and E2E
+
+```sh
+cd server && npm run lint && npm test && npm run build
+cd ../web && npm run lint && npm test && npm run build
+```
+
+Playwright E2E smoke covers login, person creation and event listing:
+
+```sh
+cd web
+npx playwright install chromium   # first time only
+npm run test:e2e
+```
+
+It expects a running server and frontend (`http://127.0.0.1:5173`, proxying
+`/api` to port 3001) with seeded admin credentials. Override with
+`E2E_BASE_URL`, `E2E_USERNAME` and `E2E_PASSWORD` as needed. CI (`.github/workflows/ci.yml`)
+runs lint, Prisma validation, unit tests, builds, `npm audit --omit=dev` and the
+Playwright smoke against an ephemeral PostgreSQL instance.
 
 ## Roles
 

@@ -24,7 +24,22 @@ describe("audit", () => {
   });
 
   it("no registra passwords ni tokens y conserva campos seguros", async () => {
-    await recordAudit({ actorId: "a", action: "user.update", entity: "User", entityId: "u", detail: { password: "x", passwordHash: "y", token: "t", secret: "s", APP_SECRET: "app", JWT_SECRET: "jwt", name: "Ana", nested: { passwordEncrypted: "pe", ok: true } } });
+    await recordAudit({
+      actorId: "a",
+      action: "user.update",
+      entity: "User",
+      entityId: "u",
+      detail: {
+        password: "x",
+        passwordHash: "y",
+        token: "t",
+        secret: "s",
+        APP_SECRET: "app",
+        JWT_SECRET: "jwt",
+        name: "Ana",
+        nested: { passwordEncrypted: "pe", ok: true },
+      },
+    });
     expect(db.auditLog.create).toHaveBeenCalledOnce();
     const data = db.auditLog.create.mock.calls[0][0].data;
     expect(JSON.stringify(data.detail)).not.toContain('"x"');
@@ -46,7 +61,12 @@ describe("audit", () => {
 
   it("trunca strings largos y omite funciones", async () => {
     const long = "z".repeat(1500);
-    await recordAudit({ actorId: null, action: "x", entity: "X", detail: { long, fn: () => 1 } as any });
+    await recordAudit({
+      actorId: null,
+      action: "x",
+      entity: "X",
+      detail: { long, fn: () => 1 } as any,
+    });
     const detail = db.auditLog.create.mock.calls[0][0].data.detail;
     expect(detail.long).toHaveLength(1000);
     expect(detail.fn).toBeUndefined();
@@ -54,28 +74,75 @@ describe("audit", () => {
 
   it("GET /api/audit exige ADMIN, pagina y filtra", async () => {
     const app = await buildApp();
-    db.auditLog.findMany.mockResolvedValue([{ id: "l1", actorUserId: adminId, action: "user.update", entity: "User", entityId: "u1", detail: { name: "Ana" }, createdAt: new Date("2026-01-01T00:00:00Z"), actorUser: { id: adminId, username: "admin", name: "Admin" } }]);
+    db.auditLog.findMany.mockResolvedValue([
+      {
+        id: "l1",
+        actorUserId: adminId,
+        action: "user.update",
+        entity: "User",
+        entityId: "u1",
+        detail: { name: "Ana" },
+        createdAt: new Date("2026-01-01T00:00:00Z"),
+        actorUser: { id: adminId, username: "admin", name: "Admin" },
+      },
+    ]);
     db.auditLog.count.mockResolvedValue(1);
 
     expect((await app.inject({ url: "/api/audit" })).statusCode).toBe(401);
 
-    db.user.findUnique.mockResolvedValue({ id: viewerId, username: "viewer", name: "Viewer", role: "VIEWER", active: true, tokenVersion: 0 });
-    const viewerToken = app.jwt.sign({ id: viewerId, sub: viewerId, username: "viewer", role: "VIEWER", ver: 0, exp: Math.floor(Date.now() / 1000) + 3600 });
-    const viewerRes = await app.inject({ url: "/api/audit", headers: { cookie: `session=${viewerToken}` } });
+    db.user.findUnique.mockResolvedValue({
+      id: viewerId,
+      username: "viewer",
+      name: "Viewer",
+      role: "VIEWER",
+      active: true,
+      tokenVersion: 0,
+    });
+    const viewerToken = app.jwt.sign({
+      id: viewerId,
+      sub: viewerId,
+      username: "viewer",
+      role: "VIEWER",
+      ver: 0,
+      exp: Math.floor(Date.now() / 1000) + 3600,
+    });
+    const viewerRes = await app.inject({
+      url: "/api/audit",
+      headers: { cookie: `session=${viewerToken}` },
+    });
     expect(viewerRes.statusCode).toBe(403);
 
-    db.user.findUnique.mockResolvedValue({ id: adminId, username: "admin", name: "Admin", role: "ADMIN", active: true, tokenVersion: 0 });
-    const adminToken = app.jwt.sign({ id: adminId, sub: adminId, username: "admin", role: "ADMIN", ver: 0, exp: Math.floor(Date.now() / 1000) + 3600 });
-    const res = await app.inject({ url: "/api/audit?entity=User&page=1&pageSize=10", headers: { cookie: `session=${adminToken}` } });
+    db.user.findUnique.mockResolvedValue({
+      id: adminId,
+      username: "admin",
+      name: "Admin",
+      role: "ADMIN",
+      active: true,
+      tokenVersion: 0,
+    });
+    const adminToken = app.jwt.sign({
+      id: adminId,
+      sub: adminId,
+      username: "admin",
+      role: "ADMIN",
+      ver: 0,
+      exp: Math.floor(Date.now() / 1000) + 3600,
+    });
+    const res = await app.inject({
+      url: "/api/audit?entity=User&page=1&pageSize=10",
+      headers: { cookie: `session=${adminToken}` },
+    });
     expect(res.statusCode).toBe(200);
     const body = res.json();
     expect(body.items).toHaveLength(1);
     expect(body.meta).toEqual({ page: 1, pageSize: 10, total: 1 });
-    expect(db.auditLog.findMany).toHaveBeenCalledWith(expect.objectContaining({
-      where: expect.objectContaining({ entity: "User" }),
-      skip: 0,
-      take: 10,
-    }));
+    expect(db.auditLog.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({ entity: "User" }),
+        skip: 0,
+        take: 10,
+      }),
+    );
     expect(JSON.stringify(body)).not.toContain("password");
     await app.close();
   });
@@ -84,15 +151,42 @@ describe("audit", () => {
     const app = await buildApp();
     db.auditLog.findMany.mockResolvedValue([]);
     db.auditLog.count.mockResolvedValue(0);
-    db.user.findUnique.mockResolvedValue({ id: adminId, username: "admin", name: "Admin", role: "ADMIN", active: true, tokenVersion: 0 });
-    const adminToken = app.jwt.sign({ id: adminId, sub: adminId, username: "admin", role: "ADMIN", ver: 0, exp: Math.floor(Date.now() / 1000) + 3600 });
-    const res = await app.inject({ url: `/api/audit?entity=User&entityId=u1&actorUserId=${adminId}&from=2026-01-01T00:00:00.000Z&to=2026-01-02T00:00:00.000Z&q=login&page=2&pageSize=5`, headers: { cookie: `session=${adminToken}` } });
+    db.user.findUnique.mockResolvedValue({
+      id: adminId,
+      username: "admin",
+      name: "Admin",
+      role: "ADMIN",
+      active: true,
+      tokenVersion: 0,
+    });
+    const adminToken = app.jwt.sign({
+      id: adminId,
+      sub: adminId,
+      username: "admin",
+      role: "ADMIN",
+      ver: 0,
+      exp: Math.floor(Date.now() / 1000) + 3600,
+    });
+    const res = await app.inject({
+      url: `/api/audit?entity=User&entityId=u1&actorUserId=${adminId}&from=2026-01-01T00:00:00.000Z&to=2026-01-02T00:00:00.000Z&q=login&page=2&pageSize=5`,
+      headers: { cookie: `session=${adminToken}` },
+    });
     expect(res.statusCode).toBe(200);
-    expect(db.auditLog.findMany).toHaveBeenCalledWith(expect.objectContaining({
-      where: expect.objectContaining({ entity: "User", entityId: "u1", actorUserId: adminId, createdAt: { gte: new Date("2026-01-01T00:00:00.000Z"), lte: new Date("2026-01-02T00:00:00.000Z") } }),
-      skip: 5,
-      take: 5,
-    }));
+    expect(db.auditLog.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          entity: "User",
+          entityId: "u1",
+          actorUserId: adminId,
+          createdAt: {
+            gte: new Date("2026-01-01T00:00:00.000Z"),
+            lte: new Date("2026-01-02T00:00:00.000Z"),
+          },
+        }),
+        skip: 5,
+        take: 5,
+      }),
+    );
     await app.close();
   });
 });
