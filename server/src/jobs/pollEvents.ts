@@ -1,8 +1,8 @@
-import { prisma } from "../db.js";
 import { env } from "../env.js";
 import { HikvisionError } from "../integrations/hikvision/client.js";
 import { cleanupOldEvents } from "../services/retentionService.js";
 import { pollDeviceEvents } from "../services/eventService.js";
+import { withPollingDbDeadline } from "../services/pollingDb.js";
 import { pollingLockClient } from "./pollingLockClient.js";
 
 const POLLING_LOCK_ID = 723194;
@@ -32,10 +32,12 @@ async function pollSafely(deviceId: string) {
     await pollDeviceEvents(deviceId);
   } catch (error) {
     try {
-      await prisma.device.update({
-        where: { id: deviceId },
-        data: { lastError: safeError(error) },
-      });
+      await withPollingDbDeadline((tx) =>
+        tx.device.update({
+          where: { id: deviceId },
+          data: { lastError: safeError(error) },
+        }),
+      );
     } catch {
       // A deleted device or database error must not prevent other devices.
     }
@@ -86,7 +88,9 @@ export async function releasePollingLock() {
 }
 
 async function scheduleDevices(active: Map<string, Promise<void>>, canStart: () => boolean) {
-  const devices = await prisma.device.findMany({ where: { enabled: true }, select: { id: true } });
+  const devices = await withPollingDbDeadline((tx) =>
+    tx.device.findMany({ where: { enabled: true }, select: { id: true } }),
+  );
   if (!canStart()) return;
   for (const device of devices) {
     if (active.has(device.id)) continue;

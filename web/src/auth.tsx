@@ -1,12 +1,11 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Navigate, Outlet } from "react-router-dom";
-import { api, ApiError, onUnauthorized, sessionChanged, type User } from "./api";
+import { api, ApiError, authLock, onUnauthorized, sessionChanged, type User } from "./api";
 
 const markerKey = "hikvision.logout-unconfirmed";
 const intentKey = "hikvision.logout-attempt";
 const outcomeKey = "hikvision.logout-outcome";
-const authLock = "hikvision.auth-session";
 const localEvent = "hikvision:logout-state";
 const locksMessage =
   "Este navegador no permite bloqueos entre pestañas. Use un navegador compatible con Web Locks y HTTPS.";

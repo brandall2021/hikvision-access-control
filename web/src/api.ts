@@ -85,6 +85,7 @@ export class ApiError extends Error {
   }
 }
 let sessionGeneration = 0;
+export const authLock = "hikvision.auth-session";
 const unauthorizedListeners = new Set<() => void>();
 export function sessionChanged() {
   sessionGeneration++;
@@ -97,11 +98,36 @@ export function onUnauthorized(listener: () => void) {
 }
 export async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   const generation = sessionGeneration;
-  const response = await fetch(path, {
-    ...init,
-    credentials: "include",
-    headers: { ...(init.body ? { "Content-Type": "application/json" } : {}), ...init.headers },
-  });
+  const send = () =>
+    fetch(path, {
+      ...init,
+      credentials: "include",
+      headers: { ...(init.body ? { "Content-Type": "application/json" } : {}), ...init.headers },
+    });
+  const method = (init.method ?? "GET").toUpperCase();
+  const protectedWrite =
+    method !== "GET" &&
+    method !== "HEAD" &&
+    path !== "/api/auth/login" &&
+    path !== "/api/auth/logout";
+  let response: Response;
+  if (protectedWrite) {
+    if (!navigator.locks?.request)
+      throw new ApiError("Modo solo lectura: Web Locks no disponible", 0);
+    let entered = false;
+    try {
+      response = await navigator.locks.request(authLock, { mode: "exclusive" }, () => {
+        entered = true;
+        if (sessionGeneration !== generation) throw new ApiError("La sesión cambió", 0);
+        return send();
+      });
+    } catch (error) {
+      if (!entered) throw new ApiError("Modo solo lectura: Web Locks no disponible", 0);
+      throw error;
+    }
+  } else {
+    response = await send();
+  }
   if (response.status === 401 && path !== "/api/auth/login" && generation === sessionGeneration) {
     sessionChanged();
     unauthorizedListeners.forEach((listener) => listener());

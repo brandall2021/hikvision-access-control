@@ -141,6 +141,7 @@ In addition to `DATABASE_URL`, `APP_SECRET`, `JWT_SECRET`, `PORT`,
 | --- | --- | --- |
 | `DEVICE_KEY_VERSION` | `1` | Key derivation version for stored device credentials; `2` uses scrypt + AES-GCM, older ciphertexts remain decryptable. |
 | `EVENT_RETENTION_DAYS` | `90` | Daily retention cleanup for old `AccessEvent` rows. |
+| `EVENT_DB_TIMEOUT_MS` | `5000` | PostgreSQL statement deadline and Prisma transaction timeout for polling reads, ingestion and cursor updates. |
 | `EVENT_CLASSIFICATION_MAP` | unset | Optional JSON mapping of device-specific event codes to `GRANTED`/`DENIED`/`ALARM`; without it events stay `UNKNOWN`. Unverified without hardware. |
 | `DEVICE_EVENT_TIMEZONE_OFFSET_MINUTES` | `0` | Offset applied when converting device timestamps to `Date`. Unverified without hardware. |
 | `TRUST_PROXY` | `false` | Set `true` behind a trusted HTTPS reverse proxy so `Secure` cookies and client IP handling work correctly. |
@@ -149,6 +150,11 @@ Changing a user's password, role or active flag increments `User.tokenVersion`,
 which invalidates previously issued session tokens. Session cookies carry a `ver`
 claim checked on every request; tokens without `ver` are treated as version 0
 for rolling deployments.
+
+Without Web Locks, the web UI can load the current session with a warning but
+cannot submit login, logout, or other mutations. Server-side authorization
+still applies independently; the read-only fallback is a browser safeguard,
+not an alternative to role checks.
 
 ## Audit, quarantine and notifications
 

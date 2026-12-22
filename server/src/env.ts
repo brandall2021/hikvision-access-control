@@ -11,6 +11,7 @@ const EnvSchema = z.object({
   ADMIN_INITIAL_PASSWORD: z.string().min(6).optional(),
   DEVICE_KEY_VERSION: z.coerce.number().int().positive().default(1),
   EVENT_RETENTION_DAYS: z.coerce.number().int().positive().default(90),
+  EVENT_DB_TIMEOUT_MS: z.coerce.number().int().positive().default(5000),
   EVENT_CLASSIFICATION_MAP: z.string().optional(),
   DEVICE_EVENT_TIMEZONE_OFFSET_MINUTES: z.coerce.number().int().min(-1440).max(1440).default(0),
   TRUST_PROXY: z

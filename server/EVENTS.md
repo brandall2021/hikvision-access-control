@@ -52,8 +52,10 @@ reordered ahead of an offset can cause misses or duplicates. Late-arriving event
 older than the overlap and device/server clock skew can also cause gaps. A
 single poller process now holds a PostgreSQL advisory lock while it is active;
 additional processes skip polling when the lock is unavailable. Device requests
-use a five-second timeout per search page; database operations have no
-task-specific deadline.
+use a five-second timeout per search page. `EVENT_DB_TIMEOUT_MS` (default 5000) bounds the device scan, cursor updates and each ingestion transaction:
+PostgreSQL `statement_timeout` stops long-running queries and Prisma rolls
+back the batch on transaction timeout. The initial search anchor is saved
+before the HTTP request; a failed ingestion never advances the cursor.
 Absent a device serial/id, identical events in the same second with identical
 card, codes, door and verification mode cannot reliably be distinguished.
 

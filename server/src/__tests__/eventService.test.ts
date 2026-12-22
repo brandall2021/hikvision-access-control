@@ -16,6 +16,7 @@ const { db, fetchEvents, clientForDevice } = vi.hoisted(() => ({
     notification: { upsert: vi.fn(), updateMany: vi.fn(), findMany: vi.fn(), count: vi.fn() },
     $queryRaw: vi.fn(),
     $queryRawUnsafe: vi.fn(),
+    $executeRawUnsafe: vi.fn(),
     $transaction: vi.fn(),
   },
   fetchEvents: vi.fn(),
@@ -51,6 +52,9 @@ beforeEach(() => {
   db.notification.upsert.mockResolvedValue({});
   db.notification.updateMany.mockResolvedValue({ count: 0 });
   db.$queryRaw.mockResolvedValue([{ acquired: true }]);
+  db.$transaction.mockImplementation(async (callback: (tx: typeof db) => Promise<unknown>) =>
+    callback(db),
+  );
   db.$queryRawUnsafe.mockImplementation(async (sql: string) => {
     if (sql.includes("pg_try_advisory_lock")) return [{ acquired: true }];
     if (sql.includes("pg_advisory_unlock")) return [{ released: true }];
@@ -285,6 +289,34 @@ describe("event queries", () => {
 });
 
 describe("polling", () => {
+  it("does not advance the cursor when a database deadline interrupts ingestion", async () => {
+    db.device.findUnique.mockResolvedValue({
+      id: "d",
+      enabled: true,
+      lastEventAt: new Date(time),
+    });
+    db.device.update.mockResolvedValue({});
+    fetchEvents.mockResolvedValue({ events: [event], nextPosition: null });
+    db.accessEvent.upsert.mockRejectedValueOnce(new Error("statement timeout"));
+
+    await expect(pollDeviceEvents("d", new Date("2026-12-18T10:01:00Z"))).rejects.toThrow();
+    expect(db.$transaction).toHaveBeenCalledWith(expect.any(Function), {
+      maxWait: expect.any(Number),
+      timeout: expect.any(Number),
+    });
+    expect(db.$executeRawUnsafe).toHaveBeenCalledWith("SET LOCAL statement_timeout = 5000");
+    expect(db.device.update.mock.calls.every(([args]) => !("lastEventAt" in args.data))).toBe(true);
+  });
+
+  it("bounds the device scan with a database statement deadline", async () => {
+    db.device.findMany.mockResolvedValue([]);
+    await pollEventsOnce();
+    expect(db.$transaction).toHaveBeenCalledWith(expect.any(Function), {
+      maxWait: 5000,
+      timeout: 5000,
+    });
+    expect(db.$executeRawUnsafe).toHaveBeenCalledWith("SET LOCAL statement_timeout = 5000");
+  });
   it("resumes from the persisted cursor with overlap and advances after ingestion", async () => {
     const cursor = new Date("2026-12-18T09:59:00Z");
     db.device.findUnique.mockResolvedValue({ id: "d", enabled: true, lastEventAt: cursor });

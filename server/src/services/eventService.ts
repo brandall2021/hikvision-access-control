@@ -8,6 +8,7 @@ import { fetchAcsEvents } from "../integrations/hikvision/hikvisionApi.js";
 import { classifyEvent } from "../integrations/hikvision/mapper.js";
 import { OverflowJsonNumber } from "../integrations/hikvision/jsonNumbers.js";
 import { notifyQuarantineCreated } from "./notificationService.js";
+import { withPollingDbDeadline } from "./pollingDb.js";
 
 type EventFilters = {
   from?: Date;
@@ -145,7 +146,12 @@ function unsafeJsonReason(value: unknown): string | null {
   return reason;
 }
 
-export async function ingestEvents(deviceId: string, rawEvents: unknown[]) {
+export async function ingestEvents(
+  deviceId: string,
+  rawEvents: unknown[],
+  database: Pick<Prisma.TransactionClient, "eventQuarantine" | "card" | "accessEvent"> = prisma,
+  quarantineNotifications?: Date[],
+) {
   for (const item of rawEvents) {
     const unsafeReason = unsafeJsonReason(item);
     if (unsafeReason) {
@@ -157,15 +163,18 @@ export async function ingestEvents(deviceId: string, rawEvents: unknown[]) {
         .update(hasNonFinite ? "tagged-json-v1:" : "")
         .update(json)
         .digest("hex");
-      const quarantine = await prisma.eventQuarantine.upsert({
+      const quarantine = await database.eventQuarantine.upsert({
         where: { dedupeKey },
         update: {},
         create: { deviceId, dedupeKey, error: unsafeReason, rawPayload: { encoding, json } },
       });
-      try {
-        await notifyQuarantineCreated({ deviceId, timestamp: quarantine.createdAt });
-      } catch {
-        // Best effort: ingestion must continue even if notification delivery fails.
+      if (quarantineNotifications) quarantineNotifications.push(quarantine.createdAt);
+      else {
+        try {
+          await notifyQuarantineCreated({ deviceId, timestamp: quarantine.createdAt });
+        } catch {
+          // Best effort: ingestion must continue even if notification delivery fails.
+        }
       }
       continue;
     }
@@ -178,7 +187,7 @@ export async function ingestEvents(deviceId: string, rawEvents: unknown[]) {
         .update(JSON.stringify(deviceId))
         .update(stableJson(item))
         .digest("hex");
-      const quarantine = await prisma.eventQuarantine.upsert({
+      const quarantine = await database.eventQuarantine.upsert({
         where: { dedupeKey },
         update: {},
         create: {
@@ -188,10 +197,13 @@ export async function ingestEvents(deviceId: string, rawEvents: unknown[]) {
           rawPayload: item === null ? Prisma.JsonNull : (item as Prisma.InputJsonValue),
         },
       });
-      try {
-        await notifyQuarantineCreated({ deviceId, timestamp: quarantine.createdAt });
-      } catch {
-        // Best effort: ingestion must continue even if notification delivery fails.
+      if (quarantineNotifications) quarantineNotifications.push(quarantine.createdAt);
+      else {
+        try {
+          await notifyQuarantineCreated({ deviceId, timestamp: quarantine.createdAt });
+        } catch {
+          // Best effort: ingestion must continue even if notification delivery fails.
+        }
       }
       continue;
     }
@@ -206,7 +218,7 @@ export async function ingestEvents(deviceId: string, rawEvents: unknown[]) {
         .update(JSON.stringify(deviceId))
         .update(stableJson(raw))
         .digest("hex");
-      const quarantine = await prisma.eventQuarantine.upsert({
+      const quarantine = await database.eventQuarantine.upsert({
         where: { dedupeKey },
         update: {},
         create: {
@@ -216,10 +228,13 @@ export async function ingestEvents(deviceId: string, rawEvents: unknown[]) {
           rawPayload: raw as Prisma.InputJsonObject,
         },
       });
-      try {
-        await notifyQuarantineCreated({ deviceId, timestamp: quarantine.createdAt });
-      } catch {
-        // Best effort: ingestion must continue even if notification delivery fails.
+      if (quarantineNotifications) quarantineNotifications.push(quarantine.createdAt);
+      else {
+        try {
+          await notifyQuarantineCreated({ deviceId, timestamp: quarantine.createdAt });
+        } catch {
+          // Best effort: ingestion must continue even if notification delivery fails.
+        }
       }
       continue;
     }
@@ -227,7 +242,7 @@ export async function ingestEvents(deviceId: string, rawEvents: unknown[]) {
     let cardNo: string | null = null;
     if (inputCard && isValidCardNo(inputCard)) cardNo = normalizeCardNo(inputCard);
     const card = cardNo
-      ? await prisma.card.findUnique({
+      ? await database.card.findUnique({
           where: { cardNoNormalized: cardNo },
           select: { personId: true },
         })
@@ -249,7 +264,7 @@ export async function ingestEvents(deviceId: string, rawEvents: unknown[]) {
       text(raw.verifyMode),
     ];
     const dedupeKey = createHash("sha256").update(JSON.stringify(key)).digest("hex");
-    await prisma.accessEvent.upsert({
+    await database.accessEvent.upsert({
       where: { dedupeKey },
       update: {},
       create: {
@@ -270,7 +285,9 @@ export async function ingestEvents(deviceId: string, rawEvents: unknown[]) {
 }
 
 export async function pollDeviceEvents(deviceId: string, now = new Date()) {
-  const device = await prisma.device.findUnique({ where: { id: deviceId } });
+  const device = await withPollingDbDeadline((tx) =>
+    tx.device.findUnique({ where: { id: deviceId } }),
+  );
   if (!device || !device.enabled) return;
   const startTime =
     device.eventSearchStartAt ??
@@ -280,15 +297,17 @@ export async function pollDeviceEvents(deviceId: string, now = new Date()) {
   const startPosition = device.eventSearchPosition ?? 0;
   if (startTime > endTime) throw new Error("Event cursor is in the future");
   if (!device.eventSearchStartAt || !device.eventSearchEndAt || !device.eventSearchId) {
-    await prisma.device.update({
-      where: { id: deviceId },
-      data: {
-        eventSearchStartAt: startTime,
-        eventSearchEndAt: endTime,
-        eventSearchId: searchId,
-        eventSearchPosition: startPosition,
-      },
-    });
+    await withPollingDbDeadline((tx) =>
+      tx.device.update({
+        where: { id: deviceId },
+        data: {
+          eventSearchStartAt: startTime,
+          eventSearchEndAt: endTime,
+          eventSearchId: searchId,
+          eventSearchPosition: startPosition,
+        },
+      }),
+    );
   }
   const batch = await fetchAcsEvents(clientForDevice(device), {
     startTime,
@@ -298,25 +317,35 @@ export async function pollDeviceEvents(deviceId: string, now = new Date()) {
     maxResults: 100,
     maxPages: 2,
   });
-  await ingestEvents(deviceId, batch.events);
-  if (batch.nextPosition !== null) {
-    await prisma.device.update({
-      where: { id: deviceId },
-      data: { eventSearchPosition: batch.nextPosition, lastSeenAt: now, lastError: null },
-    });
-  } else {
-    await prisma.device.update({
-      where: { id: deviceId },
-      data: {
-        lastEventAt: endTime,
-        eventSearchStartAt: null,
-        eventSearchEndAt: null,
-        eventSearchId: null,
-        eventSearchPosition: 0,
-        lastSeenAt: now,
-        lastError: null,
-      },
-    });
+  const notifications: Date[] = [];
+  await withPollingDbDeadline(async (tx) => {
+    await ingestEvents(deviceId, batch.events, tx, notifications);
+    if (batch.nextPosition !== null) {
+      await tx.device.update({
+        where: { id: deviceId },
+        data: { eventSearchPosition: batch.nextPosition, lastSeenAt: now, lastError: null },
+      });
+    } else {
+      await tx.device.update({
+        where: { id: deviceId },
+        data: {
+          lastEventAt: endTime,
+          eventSearchStartAt: null,
+          eventSearchEndAt: null,
+          eventSearchId: null,
+          eventSearchPosition: 0,
+          lastSeenAt: now,
+          lastError: null,
+        },
+      });
+    }
+  });
+  for (const timestamp of notifications) {
+    try {
+      await notifyQuarantineCreated({ deviceId, timestamp });
+    } catch {
+      // Best effort and only after the quarantine record is committed.
+    }
   }
 }
 

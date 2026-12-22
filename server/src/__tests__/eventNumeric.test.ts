@@ -8,6 +8,8 @@ const { db } = vi.hoisted(() => ({
     eventQuarantine: { upsert: vi.fn() },
     user: { findMany: vi.fn() },
     notification: { upsert: vi.fn(), updateMany: vi.fn(), findMany: vi.fn(), count: vi.fn() },
+    $transaction: vi.fn(),
+    $executeRawUnsafe: vi.fn(),
   },
 }));
 vi.mock("../db.js", () => ({ prisma: db }));
@@ -27,6 +29,9 @@ const responseBody = `{"AcsEvent":{"responseStatusStrg":"OK","numOfMatches":4,"I
 
 beforeEach(() => {
   vi.resetAllMocks();
+  db.$transaction.mockImplementation(async (callback: (tx: typeof db) => Promise<unknown>) =>
+    callback(db),
+  );
   db.device.findUnique.mockResolvedValue({
     id: "device",
     enabled: true,

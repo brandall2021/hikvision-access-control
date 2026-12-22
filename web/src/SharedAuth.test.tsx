@@ -6,6 +6,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter } from "react-router-dom";
 import { AuthProvider, useAuth } from "./auth";
 import { App } from "./App";
+import { write } from "./api";
 
 const marker = "hikvision.logout-unconfirmed";
 const intent = "hikvision.logout-attempt";
@@ -599,6 +600,35 @@ describe("autenticación compartida entre pestañas", () => {
     expect(await screen.findByRole("heading", { name: "Iniciar sesión" })).toBeInTheDocument();
     expect(screen.getByText(/no se confirmó.*puede seguir activa/i)).toBeInTheDocument();
     expect(fetchMock.mock.calls.some(([url]) => url === "/api/auth/logout")).toBe(false);
+  });
+  it("impide modificar personas sin Web Locks aun con sesión ADMIN cargada", async () => {
+    delete (navigator as unknown as { locks?: unknown }).locks;
+    const fetchMock = vi.fn(async (url: string) =>
+      url === "/api/auth/me" ? response({ user: oldUser }) : response({ ok: true }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    application();
+    expect(await screen.findByRole("heading", { name: "Resumen" })).toBeInTheDocument();
+    await expect(write("/api/persons", "POST", { firstName: "Ana" })).rejects.toThrow(
+      /solo lectura/i,
+    );
+    expect(fetchMock.mock.calls.some(([url]) => url === "/api/persons")).toBe(false);
+  });
+  it("impide modificar personas cuando el navegador rechaza Web Locks", async () => {
+    Object.defineProperty(navigator, "locks", {
+      configurable: true,
+      value: { request: () => Promise.reject(new Error("SecurityError")) },
+    });
+    const fetchMock = vi.fn(async (url: string) =>
+      url === "/api/auth/me" ? response({ user: oldUser }) : response({ ok: true }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    application();
+    expect(await screen.findByRole("heading", { name: "Resumen" })).toBeInTheDocument();
+    await expect(write("/api/persons", "POST", { firstName: "Ana" })).rejects.toThrow(
+      /solo lectura/i,
+    );
+    expect(fetchMock.mock.calls.some(([url]) => url === "/api/persons")).toBe(false);
   });
   it("no envía credenciales si el bloqueo es rechazado y explica el problema", async () => {
     Object.defineProperty(navigator, "locks", {
